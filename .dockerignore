@@ -1,0 +1,10 @@
+**/target
+.git
+.idea
+**/*.iml
+**/.DS_Store
+**/.terraform
+*.pdf
+pageview-pipeline-conversation.html
+docs
+out

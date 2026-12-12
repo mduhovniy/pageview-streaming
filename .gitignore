@@ -1,0 +1,31 @@
+# Build output
+target/
+*.class
+dependency-reduced-pom.xml
+
+# IDEs and OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Private material kept beside the repo, never published
+*.pdf
+pageview-pipeline-conversation.html
+
+# Secrets and local overrides
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Terraform working state
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl.bak
+crash.log
+
+# Local demo output
+out/

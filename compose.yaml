@@ -1,0 +1,323 @@
+# Local laptop demo. Everything runs in containers; only Docker Compose v2 is required.
+#
+#   docker compose up --build -d --wait      start S3, Kafka, Flink, both jobs and the bounded fixture
+#   docker compose run --rm verify           wait for the fixture outputs and check them (non-zero on mismatch)
+#   docker compose down                      stop; volumes are kept and the next `up` resumes both jobs
+#   docker compose down -v                   clean-demo reset: drop Kafka, Flink state and Terraform state
+#
+# UIs bind to loopback only: Flink http://localhost:8081, Grafana http://localhost:3000,
+# Prometheus http://localhost:9090, LocalStack S3 http://localhost:4566.
+name: pageview-streaming
+
+x-kafka-env: &kafka-env
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_TOPIC: pageviews
+
+x-s3-env: &s3-env
+  OUTPUT_URI: s3://pageview-streaming-local/
+  S3_ENDPOINT: http://localstack:4566
+  S3_PATH_STYLE: "true"
+  AWS_REGION: eu-west-2
+  # Dummy credentials accepted by LocalStack. No real credentials are ever used locally.
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+
+x-flink-properties: &flink-properties
+  FLINK_PROPERTIES: |
+    jobmanager.rpc.address: jobmanager
+    rest.address: jobmanager
+    rest.bind-address: 0.0.0.0
+    jobmanager.memory.process.size: 1024m
+    taskmanager.memory.process.size: 1536m
+    taskmanager.numberOfTaskSlots: 2
+    parallelism.default: 1
+    state.backend.type: hashmap
+    execution.checkpointing.dir: file:///flink-data/checkpoints
+    execution.checkpointing.savepoint-dir: file:///flink-data/savepoints
+    execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+    execution.checkpointing.num-retained: 3
+    restart-strategy.type: exponential-delay
+    restart-strategy.exponential-delay.initial-backoff: 2 s
+    restart-strategy.exponential-delay.max-backoff: 30 s
+    metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+    metrics.reporter.prom.port: 9249
+
+x-flink-image: &flink-image
+  image: pageview-streaming/flink:local
+  build:
+    context: .
+    target: flink
+
+services:
+  # ------------------------------------------------------------------ storage
+  localstack:
+    # Last token-free Community release. Pinned by digest; only S3 is enabled; no Docker socket.
+    image: localstack/localstack:4.14.0@sha256:3ebc37595918b8accb852f8048fef2aff047d465167edd655528065b07bc364a
+    environment:
+      SERVICES: s3
+      EAGER_SERVICE_LOADING: "1"
+    ports:
+      - "127.0.0.1:4566:4566"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS localhost:4566/_localstack/health | grep -Eq '\"s3\": \"(available|running)\"'"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  terraform:
+    image: pageview-streaming/terraform:local
+    build:
+      context: .
+      target: terraform
+    environment:
+      TARGET: local
+      TF_VAR_data_bucket_name: pageview-streaming-local
+      TF_IN_AUTOMATION: "1"
+    volumes:
+      - terraform-state:/state
+    depends_on:
+      localstack:
+        condition: service_healthy
+
+  # ------------------------------------------------------------------ transport
+  kafka:
+    image: apache/kafka:4.3.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    # Internal only: no host port.
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  topic-init:
+    image: pageview-streaming/generator:local
+    build:
+      context: .
+      target: generator
+    environment:
+      <<: *kafka-env
+      COMMAND: topic-init
+      TOPIC_PARTITIONS: "1"
+      TOPIC_REPLICATION_FACTOR: "1"
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # ------------------------------------------------------------------ processing
+  jobmanager:
+    <<: *flink-image
+    command: jobmanager
+    # Stop abruptly on purpose: a graceful shutdown of a non-HA session cluster deletes the jobs' checkpoints.
+    # Killing it leaves the retained checkpoints, and the next `up` resumes each job from its newest one.
+    # For a clean handover use `docker compose run --rm admin stop raw|agg` (savepoint) first.
+    stop_signal: SIGKILL
+    environment:
+      <<: *flink-properties
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - flink-data:/flink-data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS localhost:8081/overview >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  taskmanager:
+    <<: *flink-image
+    command: taskmanager
+    stop_signal: SIGKILL
+    environment:
+      <<: [*flink-properties, *s3-env]
+    volumes:
+      - flink-data:/flink-data
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+
+  job-submit:
+    <<: *flink-image
+    entrypoint: ["/opt/pageview/flink-admin.sh"]
+    command: ["submit-all"]
+    environment:
+      <<: [*kafka-env, *s3-env]
+      GRACE_SECONDS: ${GRACE_SECONDS:-5}
+      FUTURE_SKEW_SECONDS: "60"
+      DEDUP_HORIZON_SECONDS: "3600"
+      RAW_REFRESH_SECONDS: "15"
+      CHECKPOINT_INTERVAL_SECONDS: "10"
+    volumes:
+      - flink-data:/flink-data
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+      taskmanager:
+        condition: service_started
+      topic-init:
+        condition: service_completed_successfully
+      terraform:
+        condition: service_completed_successfully
+
+  # ------------------------------------------------------------------ traffic
+  # Live traffic from `up` until `down`: DURATION_SECONDS=0 means no end.
+  generator:
+    image: pageview-streaming/generator:local
+    build:
+      context: .
+      target: generator
+    restart: unless-stopped
+    environment:
+      <<: [*kafka-env, *s3-env]
+      MODE: ${MODE:-live}
+      RATE_PER_SEC: ${RATE_PER_SEC:-1}
+      DURATION_SECONDS: ${DURATION_SECONDS:-0}
+      # Rare, always-on delivery problems for the generator's whole life: 0.05% of visits are resent with the
+      # same event_id, and 0.05% are delayed by 70 s. 70 s is more than a minute plus the grace, so every
+      # delayed visit misses its minute's cutoff: raw only, counted as late.
+      LATE_PERCENT: ${LATE_PERCENT:-0.05}
+      DELAY_SECONDS: ${DELAY_SECONDS:-70}
+      DUPLICATE_PERCENT: ${DUPLICATE_PERCENT:-0.05}
+      GRACE_SECONDS: ${GRACE_SECONDS:-5}
+      SEED: ${SEED:-}
+      # If a bounded run is configured: keep serving metrics and the 1 s progress heartbeat until stopped.
+      IDLE_AFTER_COMPLETION: "true"
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS localhost:9400/health >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    depends_on:
+      job-submit:
+        condition: service_completed_successfully
+
+  # ------------------------------------------------------------------ observability
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+    volumes:
+      - ./pageview-monitoring/prometheus:/etc/prometheus:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:13.1.12
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pipeline.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./pageview-monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./pageview-monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      # Alert thresholds: default (5 min window, >= 50 deliveries) or demo (1 min, >= 5):
+      #   ALERT_PROFILE=demo docker compose up -d grafana
+      - ./pageview-monitoring/grafana/alerting/${ALERT_PROFILE:-default}:/etc/grafana/provisioning/alerting:ro
+      - ./pageview-monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+  # ------------------------------------------------------------------ one-shot tools (not started by `up`)
+  # The interview fixture: pauses the live generator, plays the one-minute script in the next whole minute,
+  # writes the ledger to fixtures/, resumes live traffic. Then `docker compose run --rm verify`.
+  fixture:
+    profiles: [tools]
+    image: pageview-streaming/generator:local
+    build:
+      context: .
+      target: generator
+    environment:
+      <<: [*kafka-env, *s3-env]
+      MODE: fixture
+      GRACE_SECONDS: ${GRACE_SECONDS:-5}
+      SEED: ${SEED:-}
+      PAUSE_PEER_URL: http://generator:9400
+      IDLE_AFTER_COMPLETION: "false"
+      JAVA_TOOL_OPTIONS: -Xmx256m
+    depends_on:
+      generator:
+        condition: service_healthy
+
+  verify:
+    profiles: [tools]
+    image: pageview-streaming/monitoring:local
+    build:
+      context: .
+      target: monitoring
+    command: ["verify"]
+    environment:
+      <<: *s3-env
+      VERIFY_TIMEOUT_SECONDS: ${VERIFY_TIMEOUT_SECONDS:-300}
+      RUN_ID: ${RUN_ID:-}
+
+  watch:
+    profiles: [watch]
+    image: pageview-streaming/monitoring:local
+    build:
+      context: .
+      target: monitoring
+    command: ["watch"]
+    environment:
+      <<: *s3-env
+      WATCH_INTERVAL_SECONDS: "15"
+
+  admin:
+    profiles: [tools]
+    <<: *flink-image
+    entrypoint: ["/opt/pageview/flink-admin.sh"]
+    command: ["status"]
+    environment:
+      <<: [*kafka-env, *s3-env]
+      GRACE_SECONDS: ${GRACE_SECONDS:-5}
+      FUTURE_SKEW_SECONDS: "60"
+      DEDUP_HORIZON_SECONDS: "3600"
+      RAW_REFRESH_SECONDS: "15"
+      CHECKPOINT_INTERVAL_SECONDS: "10"
+    volumes:
+      - flink-data:/flink-data
+
+  # Unit and integration tests in a container: docker compose run --rm it
+  # Testcontainers needs the Docker socket, so this one-shot tool mounts it. The source is mounted read-only.
+  it:
+    profiles: [tools]
+    image: maven:3.9.16-eclipse-temurin-17
+    working_dir: /build
+    command: ["sh", "-c", "cp -R /src/. /build && rm -rf /build/*/target && mvn -B -ntp verify -Pit"]
+    environment:
+      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - .:/src:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - maven-cache:/root/.m2
+
+volumes:
+  maven-cache:
+  kafka-data:
+  flink-data:
+  terraform-state:

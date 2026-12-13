@@ -107,3 +107,7 @@ output "bucket_name" {
 output "bucket_arn" {
   value = aws_s3_bucket.data.arn
 }
+
+output "public_access_block" {
+  value = aws_s3_bucket_public_access_block.data
+}

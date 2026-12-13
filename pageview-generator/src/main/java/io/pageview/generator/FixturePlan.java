@@ -4,9 +4,11 @@ import io.pageview.common.OutputLayout;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
+import java.util.UUID;
 
 /**
- * The one-minute interview fixture, scheduled relative to a real UTC minute boundary M.
+ * The one-minute fixture, scheduled relative to a real UTC minute boundary M.
  *
  * <pre>
  * ID  Postcode  Event time  Send time   Designed outcome (grace 5 s)
@@ -24,30 +26,23 @@ public record FixturePlan(long minuteStartMillis, long graceMillis, List<Deliver
 
     public enum Outcome { COUNT, DUPLICATE, LATE }
 
-    public record Delivery(String label, Visit visit, long sendAtMillis, boolean duplicate, Outcome designed) {
+    public record Delivery(String label, Visit visit, long sendAtMillis, Outcome designed) {
     }
 
-    /** Minimum lead time between planning and the first send. */
-    static final long MIN_LEAD_MS = 8_000L;
-
-    public static FixturePlan plan(long nowMillis, long graceMillis, VisitFactory factory) {
-        long m = OutputLayout.minuteStart(nowMillis);
-        // Sends end in minute M+1, so M at :59 would split the fixture across two raw intake hours.
-        while (m + 42_000L - nowMillis < MIN_LEAD_MS || minuteOfHour(m) == 59) {
-            m += 60_000L;
+    public static FixturePlan plan(long nowMillis, long graceMillis, long seed) {
+        long m = OutputLayout.minuteStart(nowMillis) + OutputLayout.MINUTE_MS;
+        // All six appends must fit in one raw intake hour.
+        if (Math.floorMod(m / OutputLayout.MINUTE_MS, 60) == 59) {
+            m += OutputLayout.MINUTE_MS;
         }
         long s = m / 1000L;
-        long userAB = factory.nextFixtureUserId();
-        long userC = factory.nextFixtureUserId();
-        long userD = factory.nextFixtureUserId();
-        long userE = factory.nextFixtureUserId();
+        var ids = new Random(seed);
         String page = "www.website.com/index.html";
-
-        Visit a = Visit.of(factory.newId(), userAB, "SW19", page, s + 42);
-        Visit b = a.withNewId(factory.newId());
-        Visit c = Visit.of(factory.newId(), userC, "EC2", page, s + 57);
-        Visit d = Visit.of(factory.newId(), userD, "SW19", page, s + 58);
-        Visit e = Visit.of(factory.newId(), userE, "SW19", page, s + 59);
+        Visit a = Visit.of(UUID.randomUUID(), fixtureUser(ids), "SW19", page, s + 42);
+        Visit b = a.withNewId(UUID.randomUUID());
+        Visit c = Visit.of(UUID.randomUUID(), fixtureUser(ids), "EC2", page, s + 57);
+        Visit d = Visit.of(UUID.randomUUID(), fixtureUser(ids), "SW19", page, s + 58);
+        Visit e = Visit.of(UUID.randomUUID(), fixtureUser(ids), "SW19", page, s + 59);
 
         long cutoff = m + 60_000L + graceMillis;
         List<Delivery> list = new ArrayList<>();
@@ -62,18 +57,15 @@ public record FixturePlan(long minuteStartMillis, long graceMillis, List<Deliver
 
     private static Delivery delivery(String label, Visit v, long sendAt, boolean duplicate, long cutoff) {
         Outcome o = duplicate ? Outcome.DUPLICATE : (sendAt < cutoff ? Outcome.COUNT : Outcome.LATE);
-        return new Delivery(label, v, sendAt, duplicate, o);
+        return new Delivery(label, v, sendAt, o);
     }
 
     public long cutoffMillis() {
         return minuteStartMillis + 60_000L + graceMillis;
     }
 
-    public long lastSendMillis() {
-        return deliveries.stream().mapToLong(Delivery::sendAtMillis).max().orElse(minuteStartMillis);
-    }
-
-    private static int minuteOfHour(long millis) {
-        return (int) ((millis / 60_000L) % 60);
+    private static long fixtureUser(Random ids) {
+        // Reserve a range outside the continuous generator's user population.
+        return 9_000_000L + ids.nextInt(900_000);
     }
 }

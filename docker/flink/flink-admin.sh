@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Job lifecycle for the local Flink session cluster. Each job is handled by its own id, so one can be saved,
-# stopped or resubmitted while its peer keeps running.
+# stopped or resubmitted while its peers keep running.
 #
-#   flink-admin.sh submit-all          submit both jobs unless already running (used by `compose up`)
-#   flink-admin.sh submit  raw|agg     submit, resuming from the newest savepoint or retained checkpoint
-#   flink-admin.sh savepoint raw|agg   take a savepoint, keep running
-#   flink-admin.sh stop    raw|agg     stop with a savepoint (resume later with `submit`)
-#   flink-admin.sh cancel  raw|agg     cancel; its last checkpoint is retained
-#   flink-admin.sh fresh   raw|agg     forget saved state for the job (next submit starts from group offsets)
+#   flink-admin.sh submit-all              submit all three jobs unless already running (used by `compose up`)
+#   flink-admin.sh submit  raw|agg|gen     submit, resuming from the newest savepoint or retained checkpoint
+#   flink-admin.sh savepoint raw|agg|gen   take a savepoint, keep running
+#   flink-admin.sh stop    raw|agg|gen     stop with a savepoint (resume later with `submit`)
+#   flink-admin.sh cancel  raw|agg|gen     cancel; its last checkpoint is retained
+#   flink-admin.sh fresh   raw|agg|gen     forget saved state for the job (next submit starts from group offsets)
 #   flink-admin.sh status
 set -euo pipefail
 
@@ -19,11 +19,17 @@ name_for() {
   case "$1" in
     raw) echo pageview-raw-stream ;;
     agg) echo pageview-postcode-agg-stream ;;
-    *) echo "unknown job '$1' (use raw or agg)" >&2; exit 2 ;;
+    gen) echo pageview-generator ;;
+    *) echo "unknown job '$1' (use raw, agg or gen)" >&2; exit 2 ;;
   esac
 }
 
-jar_for() { echo "/opt/flink/usrlib/$(name_for "$1").jar"; }
+jar_for() {
+  case "$1" in
+    gen) echo /opt/flink/usrlib/pageview-generator-stream.jar ;;
+    *) echo "/opt/flink/usrlib/$(name_for "$1").jar" ;;
+  esac
+}
 
 log() { echo "[flink-admin] $*"; }
 
@@ -101,11 +107,6 @@ submit() {
   if [ -n "$rp" ]; then
     log "$name resuming from $rp"
     args+=(-s "file://$rp")
-    # One-time upgrade only. Drain all minutes before retiring the old keyed counter.
-    if [ "$job" = agg ] && [ "${MIGRATE_DRAINED_COUNTER:-false}" = true ]; then
-      log "Restoring source and dedup state, skipping the retired minute-counter operator"
-      args+=(--allowNonRestoredState)
-    fi
   else
     log "$name starting without saved state"
   fi
@@ -135,9 +136,11 @@ savepoint_cmd() {
 
 case "${1:-status}" in
   submit-all)
-    wait_for_cluster 2
+    # Consumers first, so the generator's first records are read from the start of their stream.
+    wait_for_cluster 3
     submit raw
     submit agg
+    submit gen
     ;;
   submit)    wait_for_cluster 1; submit "${2:?job}" ;;
   savepoint) savepoint_cmd savepoint "${2:?job}" ;;
@@ -156,5 +159,5 @@ case "${1:-status}" in
     curl -fsS "http://$JM/jobs/overview" | tr '{' '\n' | grep '"jid"' \
       | sed -n 's/.*"jid":"\([0-9a-f]*\)","name":"\([^"]*\)".*"state":"\([A-Z]*\)".*/\2  \3  \1/p'
     ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,11p' "$0"; exit 2 ;;
 esac

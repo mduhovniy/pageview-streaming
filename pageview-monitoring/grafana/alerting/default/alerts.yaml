@@ -80,7 +80,7 @@ groups:
         for: 0s
         labels: {severity: warning}
         annotations:
-          summary: "Check for a Kafka offset reset, replay or backwards broker clock before changing the grace period."
+          summary: "Check for an offset reset, replay or backwards arrival clock before changing the grace period."
       - uid: pv-invalid
         title: Invalid records
         condition: C
@@ -107,7 +107,7 @@ groups:
         annotations:
           summary: "At least three values failed validation."
       - uid: pv-send-failures
-        title: Producer send failures
+        title: Generator sink errors
         condition: C
         data:
           - refId: A
@@ -116,7 +116,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'increase(generator_send_failures_total[5m]) >= 3'
+              expr: '(sum(increase(flink_taskmanager_job_task_operator_numRecordsSendErrors{job_name="pageview_generator"}[5m])) or sum(increase(flink_taskmanager_job_task_operator_numRecordsOutErrors{job_name="pageview_generator"}[5m]))) >= 3'
           - refId: C
             datasourceUid: __expr__
             model:
@@ -130,7 +130,32 @@ groups:
         for: 0s
         labels: {severity: warning}
         annotations:
-          summary: "At least three sends were not acknowledged by Kafka."
+          summary: "At least three records were not accepted by the stream. The sink retries; consumers deduplicate."
+      - uid: pv-generator-job-absent
+        title: Generator job not running
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: 'absent(flink_jobmanager_job_uptime{job_name="pageview_generator"})'
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        noDataState: OK
+        execErrState: Error
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "The live generator job is not running. Progress stops too."
       - uid: pv-raw-job-absent
         title: Raw job not running
         condition: C
@@ -241,7 +266,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'max by (job_name) (flink_taskmanager_job_task_operator_KafkaSourceReader_KafkaConsumer_records_lag_max) > 100'
+              expr: '(max by (job_name) (flink_taskmanager_job_task_operator_KafkaSourceReader_KafkaConsumer_records_lag_max) or max by (job_name) (flink_taskmanager_job_task_operator_millisBehindLatest)) > 100'
           - refId: C
             datasourceUid: __expr__
             model:
@@ -255,7 +280,7 @@ groups:
         for: 2m
         labels: {severity: warning}
         annotations:
-          summary: "A job is falling behind the topic."
+          summary: "A job is falling behind the stream."
       - uid: pv-raw-freshness
         title: Raw data unpublished for 45 s
         condition: C
@@ -331,3 +356,20 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "A replay produced different counts for an existing minute. The original object was kept for diagnosis."
+contactPoints:
+  - orgId: 1
+    name: local-mailpit
+    receivers:
+      - uid: pv-mailpit
+        type: email
+        settings:
+          addresses: oncall@pageview.local
+          singleEmail: true
+        disableResolveMessage: false
+policies:
+  - orgId: 1
+    receiver: local-mailpit
+    group_by: [alertname]
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 4h

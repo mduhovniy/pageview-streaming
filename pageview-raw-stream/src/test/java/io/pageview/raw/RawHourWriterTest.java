@@ -1,6 +1,7 @@
 package io.pageview.raw;
 
-import io.pageview.common.flink.KafkaEnvelope;
+import io.pageview.common.flink.Envelopes.Transport;
+import io.pageview.common.flink.PageviewEnvelope;
 import io.pageview.common.store.InMemoryObjectStore;
 import io.pageview.common.store.ObjectStoreSpec;
 import io.pageview.common.store.Publishers;
@@ -11,14 +12,16 @@ import org.apache.flink.streaming.util.KeyedOneInputStreamOperatorTestHarness;
 import org.apache.flink.streaming.util.ProcessFunctionTestHarnesses;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.UUID;
 
 import static io.pageview.common.flink.Envelopes.t;
-import static io.pageview.common.flink.Envelopes.visit;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RawHourWriterTest {
 
@@ -33,14 +36,14 @@ class RawHourWriterTest {
         InMemoryObjectStore.drop(name);
     }
 
-    private KeyedOneInputStreamOperatorTestHarness<Integer, KafkaEnvelope, String> harness() throws Exception {
+    private KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String> harness() throws Exception {
         return ProcessFunctionTestHarnesses.forKeyedProcessFunction(
                 new RawHourWriter(ObjectStoreSpec.of("memory://" + name), Duration.ofSeconds(15)), e -> 0, Types.INT);
     }
 
-    private KeyedOneInputStreamOperatorTestHarness<Integer, KafkaEnvelope, String> restored(OperatorSubtaskState state)
+    private KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String> restored(OperatorSubtaskState state)
             throws Exception {
-        var h = new KeyedOneInputStreamOperatorTestHarness<Integer, KafkaEnvelope, String>(
+        var h = new KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String>(
                 new KeyedProcessOperator<>(new RawHourWriter(ObjectStoreSpec.of("memory://" + name), Duration.ofSeconds(15))),
                 e -> 0, Types.INT);
         h.initializeState(state);
@@ -48,9 +51,11 @@ class RawHourWriterTest {
         return h;
     }
 
-    private static void send(KeyedOneInputStreamOperatorTestHarness<Integer, KafkaEnvelope, String> h,
-                             long offset, String value, String brokerIso) throws Exception {
-        h.processElement(visit(offset, UUID.randomUUID().toString(), value, t(brokerIso)), t(brokerIso));
+    private Transport transport = Transport.KAFKA;
+
+    private void send(KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String> h,
+                      long n, String value, String arrivalIso) throws Exception {
+        h.processElement(transport.visit(n, UUID.randomUUID().toString(), value, t(arrivalIso)), t(arrivalIso));
     }
 
     private String body(String key) {
@@ -66,7 +71,9 @@ class RawHourWriterTest {
             assertThat(store.list("raw/")).isEmpty();
             h.setProcessingTime(15_000);
             assertThat(body(H10)).isEqualTo("{\"a\":1}\nnot json at all\n");
-            assertThat(store.head(H10).orElseThrow().metadata()).containsEntry(Publishers.META_MAX_OFFSET, "1");
+            assertThat(store.head(H10).orElseThrow().metadata())
+                    .containsEntry(Publishers.META_SOURCE, "kafka:pageviews:0")
+                    .containsEntry(Publishers.META_MAX_SEQUENCE, "1");
             // No new data: no rewrite.
             int writes = store.writeCount();
             h.setProcessingTime(45_000);
@@ -85,7 +92,7 @@ class RawHourWriterTest {
     }
 
     @Test
-    void hourRollsOverOnBrokerTimeAndFinalSnapshotIsFlushed() throws Exception {
+    void hourRollsOverOnArrivalTimeAndFinalSnapshotIsFlushed() throws Exception {
         try (var h = harness()) {
             send(h, 0, "a", "2026-12-12T10:59:58Z");
             send(h, 1, "b", "2026-12-12T10:59:59Z");
@@ -116,8 +123,10 @@ class RawHourWriterTest {
         }
     }
 
-    @Test
-    void restoreAfterAPutBeforeTheCheckpointCannotRegressTheVisibleObject() throws Exception {
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void restoreAfterAPutBeforeTheCheckpointCannotRegressTheVisibleObject(Transport transport) throws Exception {
+        this.transport = transport;
         OperatorSubtaskState checkpoint;
         try (var h = harness()) {
             send(h, 0, "a", "2026-12-12T10:00:00Z");
@@ -138,8 +147,10 @@ class RawHourWriterTest {
         }
     }
 
-    @Test
-    void writerWithoutStateExtendsAnExistingHourInsteadOfReplacingIt() throws Exception {
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void writerWithoutStateExtendsAnExistingHourInsteadOfReplacingIt(Transport transport) throws Exception {
+        this.transport = transport;
         try (var h = harness()) {
             send(h, 0, "a", "2026-12-12T10:00:00Z");
             send(h, 1, "b", "2026-12-12T10:00:01Z");
@@ -152,8 +163,56 @@ class RawHourWriterTest {
             h.setProcessingTime(15_000);
             assertThat(body(H10)).isEqualTo("a\nb\nc\n");
             assertThat(store.head(H10).orElseThrow().metadata())
-                    .containsEntry(Publishers.META_MAX_OFFSET, "2")
+                    .containsEntry(Publishers.META_SOURCE, transport.stream)
+                    .containsEntry(Publishers.META_MAX_SEQUENCE, transport.sequence(2))
                     .containsEntry(Publishers.META_RECORDS, "3");
         }
+    }
+
+    /** A backwards arrival clock across a UTC hour goes to the closed hour's object; the open hour stays intact. */
+    @ParameterizedTest
+    @EnumSource(Transport.class)
+    void regressedArrivalIsAppendedToTheClosedHourWithTheSameGuard(Transport transport) throws Exception {
+        this.transport = transport;
+        try (var h = harness()) {
+            send(h, 0, "a", "2026-12-12T10:59:59.900Z");
+            send(h, 1, "b", "2026-12-12T11:00:00.100Z");   // closes hour 10
+            send(h, 2, "late-stamp", "2026-12-12T10:59:59.950Z"); // the clock jumped back 150 ms
+            send(h, 3, "c", "2026-12-12T11:00:00.200Z");
+            h.setProcessingTime(15_000);
+            assertThat(body(H10)).isEqualTo("a\nlate-stamp\n");
+            assertThat(store.head(H10).orElseThrow().metadata())
+                    .containsEntry(Publishers.META_MAX_SEQUENCE, transport.sequence(2))
+                    .containsEntry(Publishers.META_RECORDS, "2");
+            assertThat(body(H11)).isEqualTo("b\nc\n");
+            // Replay of the same regressed record after a restore is recognised and skipped.
+            send(h, 2, "late-stamp", "2026-12-12T10:59:59.950Z");
+            assertThat(body(H10)).isEqualTo("a\nlate-stamp\n");
+        }
+    }
+
+    @Test
+    void smallBackwardsJumpInsideTheOpenHourKeepsArrivalOrder() throws Exception {
+        transport = Transport.KINESIS;
+        try (var h = harness()) {
+            send(h, 0, "a", "2026-12-12T10:30:00.500Z");
+            send(h, 1, "b", "2026-12-12T10:30:00.100Z");
+            h.setProcessingTime(15_000);
+            assertThat(body(H10)).isEqualTo("a\nb\n");
+        }
+    }
+
+    @Test
+    void anotherTransportCannotExtendAnExistingHour() throws Exception {
+        try (var h = harness()) {
+            send(h, 0, "a", "2026-12-12T10:00:00Z");
+            h.setProcessingTime(15_000);
+        }
+        transport = Transport.KINESIS;
+        try (var h = harness()) {
+            assertThatThrownBy(() -> send(h, 1, "b", "2026-12-12T10:00:01Z"))
+                    .isInstanceOf(io.pageview.common.stream.SourcePosition.CrossStreamException.class);
+        }
+        assertThat(body(H10)).isEqualTo("a\n");
     }
 }

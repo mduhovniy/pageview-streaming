@@ -1,9 +1,8 @@
 import sys
-from delivery_metrics import AGG, OP, by_job, delivery_rate, missed_cutoff
+from delivery_metrics import AGG, GEN, OP, RAW, by_job, consumer_lag, delivery_rate, missed_cutoff
 
 OUT = sys.argv[1]
 # usage: gen_alerts.py <out-dir> <window> <min-deliveries> <label>
-RAW = 'job_name="pageview_raw_stream"'
 W = sys.argv[2]
 MIN = sys.argv[3]
 PROFILE = sys.argv[4]
@@ -21,11 +20,14 @@ rules = [
    "0s", "More than 5% of business deliveries missed minuteEnd + grace. Consider a longer GRACE_SECONDS."),
   ("pv-closed-on-time", "On-time visits reached a closed minute", "warning",
    f'{by_job("late_after_close_before_cutoff", W)} > 0', "0s",
-   "Check for a Kafka offset reset, replay or backwards broker clock before changing the grace period."),
+   "Check for an offset reset, replay or backwards arrival clock before changing the grace period."),
   ("pv-invalid", "Invalid records", "warning",
    f'increase({OP}invalid_records{{{AGG}}}[{W}]) >= 3', "0s", "At least three values failed validation."),
-  ("pv-send-failures", "Producer send failures", "warning",
-   f'increase(generator_send_failures_total[{W}]) >= 3', "0s", "At least three sends were not acknowledged by Kafka."),
+  ("pv-send-failures", "Generator sink errors", "warning",
+   f'(sum(increase({OP}numRecordsSendErrors{{{GEN}}}[{W}])) or sum(increase({OP}numRecordsOutErrors{{{GEN}}}[{W}]))) >= 3',
+   "0s", "At least three records were not accepted by the stream. The sink retries; consumers deduplicate."),
+  ("pv-generator-job-absent", "Generator job not running", "critical",
+   f'absent(flink_jobmanager_job_uptime{{{GEN}}})', "30s", "The live generator job is not running. Progress stops too."),
   ("pv-raw-job-absent", "Raw job not running", "critical",
    f'absent(flink_jobmanager_job_uptime{{{RAW}}})', "30s", "The raw archive job is not running."),
   ("pv-agg-job-absent", "Postcode job not running", "critical",
@@ -36,7 +38,7 @@ rules = [
    f'increase(flink_jobmanager_job_numRestarts[{W}]) >= 3', "0s",
    "A job restarted repeatedly, for example because S3 writes cannot be confirmed."),
   ("pv-consumer-lag", "Sustained consumer lag", "warning",
-   f'max by (job_name) ({OP}KafkaSourceReader_KafkaConsumer_records_lag_max) > 100', "2m", "A job is falling behind the topic."),
+   f'({consumer_lag()}) > 100', "2m", "A job is falling behind the stream."),
   ("pv-raw-freshness", "Raw data unpublished for 45 s", "warning",
    f'{OP}raw_unpublished_age_ms{{{RAW}}} > 45000', "0s", "Changed raw data has waited more than 45 s for its snapshot."),
   ("pv-minute-freshness", "Minute pending 30 s after cutoff", "warning",
@@ -61,6 +63,12 @@ for uid, title, sev, expr, dur, summary in rules:
       "        noDataState: OK", "        execErrState: Error", f"        for: {dur}",
       f"        labels: {{severity: {sev}}}",
       "        annotations:", f"          summary: \"{summary}\""]
+# Local mail only: Grafana sends through the internal Mailpit service; nothing leaves the Compose network.
+lines += ["contactPoints:", "  - orgId: 1", "    name: local-mailpit", "    receivers:", "      - uid: pv-mailpit",
+          "        type: email", "        settings:", "          addresses: oncall@pageview.local",
+          "          singleEmail: true", "        disableResolveMessage: false",
+          "policies:", "  - orgId: 1", "    receiver: local-mailpit", "    group_by: [alertname]",
+          "    group_wait: 10s", "    group_interval: 1m", "    repeat_interval: 4h"]
 import os
 os.makedirs(OUT, exist_ok=True)
 open(f"{OUT}/alerts.yaml", "w").write("\n".join(lines) + "\n")

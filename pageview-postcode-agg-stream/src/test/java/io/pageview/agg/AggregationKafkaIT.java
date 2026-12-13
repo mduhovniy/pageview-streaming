@@ -45,7 +45,7 @@ class AggregationKafkaIT {
 
     private JobClient start(String topic, String store, String grace, String restore) throws Exception {
         Settings s = Settings.of(Map.of(
-                "KAFKA_BOOTSTRAP_SERVERS", KAFKA.getBootstrapServers(),
+                "STREAM_BACKEND", "kafka", "KAFKA_BOOTSTRAP_SERVERS", KAFKA.getBootstrapServers(),
                 "KAFKA_TOPIC", topic,
                 "GRACE_SECONDS", grace,
                 "CHECKPOINT_INTERVAL_SECONDS", "1"));
@@ -53,7 +53,7 @@ class AggregationKafkaIT {
         if (restore != null) {
             env.configure(new Configuration().set(StateRecoveryOptions.SAVEPOINT_PATH, restore));
         }
-        PostcodeAggregationJob.build(PageviewSource.businessRecords(env, s, PageviewContract.AGG_GROUP), s,
+        PostcodeAggregationJob.build(PageviewSource.businessRecords(env, io.pageview.common.stream.StreamConfig.from(s, io.pageview.common.stream.StreamConfig.Role.SOURCE, PageviewContract.AGG_GROUP)), s,
                 ObjectStoreSpec.of("memory://" + store));
         return env.executeAsync("agg-it");
     }

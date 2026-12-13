@@ -7,6 +7,9 @@ import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import io.pageview.common.OutputLayout;
 import io.pageview.common.store.ObjectStore;
+import io.pageview.monitoring.snapshot.DashboardRoutes;
+import io.pageview.monitoring.snapshot.SnapshotBuilder;
+import io.pageview.monitoring.snapshot.SnapshotPublisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,6 +30,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * Optional live checker. Every interval it recounts recently closed minutes from raw with DuckDB and exposes
  * a few gauges. The main dashboards do not depend on it. Closed minute files are cached; raw hour snapshots are
  * re-fetched each round in a single GET.
+ *
+ * <p>With a {@link SnapshotBuilder} it also publishes {@code monitor/latest.json} each round and serves the read-only
+ * dashboard ({@code GET /} and {@code GET /snapshot} only) on its own listener. Compose publishes that listener on
+ * the host loopback interface only.
  */
 public final class Watcher {
 
@@ -43,6 +50,8 @@ public final class Watcher {
     private final Counter checks;
     private final Counter negativeGaps;
     private final Counter errors;
+    private final Counter snapshotErrors;
+    private SnapshotBuilder snapshots;
     private final Map<String, byte[]> closedMinuteCache = new LinkedHashMap<>(64, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, byte[]> e) {
@@ -62,6 +71,34 @@ public final class Watcher {
         checks = Counter.builder("watch.minutes.checked").register(registry);
         negativeGaps = Counter.builder("watch.negative.gaps").register(registry);
         errors = Counter.builder("watch.errors").register(registry);
+        snapshotErrors = Counter.builder("watch.snapshot.errors").register(registry);
+    }
+
+    public Watcher withSnapshots(SnapshotBuilder builder) {
+        this.snapshots = builder;
+        return this;
+    }
+
+    /** Serves the dashboard routes. Every request maps to a fixed response; nothing from it reaches storage. */
+    public HttpServer serveDashboard(String bind, int port) throws java.io.IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(bind, port), 0);
+        server.createContext("/", ex -> {
+            try (ex) {
+                DashboardRoutes.Response r = DashboardRoutes.handle(ex.getRequestMethod(), ex.getRequestURI().getRawPath(),
+                        ex.getRequestURI().getRawQuery(),
+                        () -> store.get(SnapshotPublisher.KEY).map(ObjectStore.StoredObject::body));
+                r.headers().forEach((k, v) -> ex.getResponseHeaders().set(k, v));
+                ex.getResponseHeaders().set("Content-Type", r.contentType());
+                boolean head = "HEAD".equals(ex.getRequestMethod());
+                ex.sendResponseHeaders(r.status(), head || r.body().length == 0 ? -1 : r.body().length);
+                if (!head && r.body().length > 0) {
+                    ex.getResponseBody().write(r.body());
+                }
+            }
+        });
+        server.start();
+        LOG.info("dashboard on {}:{}", bind, port);
+        return server;
     }
 
     public void run(int port) throws Exception {
@@ -83,6 +120,7 @@ public final class Watcher {
                 errors.increment();
                 LOG.warn("watch round failed: {}", e.toString());
             }
+            publishSnapshot();
             Thread.sleep(interval.toMillis());
         }
     }
@@ -138,6 +176,20 @@ public final class Watcher {
             Files.deleteIfExists(tmp);
         }
         lastRunSeconds.set(Instant.now().getEpochSecond());
+    }
+
+    void publishSnapshot() {
+        if (snapshots == null) {
+            return;
+        }
+        try {
+            SnapshotPublisher.Outcome o = SnapshotPublisher.publish(store, snapshots.build());
+            LOG.debug("snapshot {}", o);
+        } catch (Exception e) {
+            // The previous good snapshot stays visible and ages; the page shows it as stale.
+            snapshotErrors.increment();
+            LOG.warn("snapshot failed: {}", e.toString());
+        }
     }
 
     private static Path write(Path dir, String key, byte[] body) {

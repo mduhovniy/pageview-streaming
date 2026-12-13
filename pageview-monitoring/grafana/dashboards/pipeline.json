@@ -791,7 +791,7 @@
     {
       "type": "stat",
       "title": "Late visits",
-      "description": "Arrived after minuteEnd + grace: kept in raw, not counted live.",
+      "description": "Kafka appended these visits at or after minute end plus grace.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -836,7 +836,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}",
+          "expr": "clamp_min(sum by (job_name) (flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}) - sum by (job_name) (flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name=\"pageview_postcode_agg_stream\"}), 0)",
           "refId": "A",
           "instant": true
         }
@@ -1069,7 +1069,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}[1m])",
+          "expr": "clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}[1m])) - sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name=\"pageview_postcode_agg_stream\"}[1m])), 0)",
           "legendFormat": "late",
           "refId": "C"
         },
@@ -1078,9 +1078,18 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "expr": "sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name=\"pageview_postcode_agg_stream\"}[1m]))",
+          "legendFormat": "on time, already closed",
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
           "expr": "increase(flink_taskmanager_job_task_operator_invalid_records{job_name=\"pageview_postcode_agg_stream\"}[1m])",
           "legendFormat": "invalid",
-          "refId": "D"
+          "refId": "E"
         }
       ],
       "id": 20
@@ -1088,7 +1097,7 @@
     {
       "type": "timeseries",
       "title": "Late and duplicate rate (5 min)",
-      "description": "",
+      "description": "Late means Kafka appended the visit at or after its cutoff. On-time replays appear separately in Aggregation outcomes. A small number of deliveries can yield a high percentage when traffic stops.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1124,7 +1133,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}[5m]) / clamp_min(increase(flink_taskmanager_job_task_operator_business_deliveries{job_name=\"pageview_postcode_agg_stream\"}[5m]), 1)",
+          "expr": "clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}[5m])) - sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name=\"pageview_postcode_agg_stream\"}[5m])), 0) / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name=\"pageview_postcode_agg_stream\"}[5m])), 1)",
           "legendFormat": "late rate",
           "refId": "A"
         },
@@ -1133,7 +1142,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_postcode_agg_stream\"}[5m]) / clamp_min(increase(flink_taskmanager_job_task_operator_business_deliveries{job_name=\"pageview_postcode_agg_stream\"}[5m]), 1)",
+          "expr": "sum by (job_name) (increase(flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_postcode_agg_stream\"}[5m])) / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name=\"pageview_postcode_agg_stream\"}[5m])), 1)",
           "legendFormat": "duplicate rate",
           "refId": "B"
         }
@@ -1641,7 +1650,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_watermarkLag{operator_name=~\"Kafka.*\"}",
+          "expr": "flink_taskmanager_job_task_operator_watermarkLag{operator_name=~\".*Kafka.*\"}",
           "legendFormat": "{{job_name}}",
           "refId": "A"
         }

@@ -1,52 +1,31 @@
-locals {
-  # Derived once. Everything AWS-only is gated on this flag.
-  use_managed_services = var.target == "aws"
-  is_local             = var.target == "local"
-
-  tags = merge(
-    {
-      Project   = var.stack_name
-      Target    = var.target
-      ManagedBy = "terraform"
-      # Destroy policy may empty only buckets carrying this tag.
-      Disposable = "true"
-    },
-    var.expires_at == "" ? {} : { ExpiresAt = var.expires_at }
-  )
-}
-
+# The Compose root can only address the S3 emulator. Real runs use infra/demo.
 provider "aws" {
-  region = var.region
-
-  # Local target: dummy credentials, explicit LocalStack endpoint, path-style S3 and no account lookups.
-  # AWS target: credentials come from the OIDC deployment role; emulator endpoints are rejected below.
-  access_key                  = local.is_local ? "test" : null
-  secret_key                  = local.is_local ? "test" : null
-  skip_credentials_validation = local.is_local
-  skip_requesting_account_id  = local.is_local
-  skip_metadata_api_check     = local.is_local
-  skip_region_validation      = local.is_local
-  s3_use_path_style           = local.is_local
-  allowed_account_ids         = local.use_managed_services && var.expected_account_id != "" ? [var.expected_account_id] : null
+  region                      = "eu-west-1"
+  access_key                  = "test"
+  secret_key                  = "test"
+  skip_credentials_validation = true
+  skip_requesting_account_id  = true
+  skip_metadata_api_check     = true
+  skip_region_validation      = true
+  s3_use_path_style           = true
 
   endpoints {
-    s3 = local.is_local ? var.localstack_endpoint : null
+    s3 = "http://localstack:4566"
   }
 
   default_tags {
-    tags = local.tags
+    tags = {
+      Project    = "pageview-streaming"
+      Target     = "local"
+      ManagedBy  = "terraform"
+      Disposable = "true"
+    }
   }
 }
 
 module "storage" {
-  source = "./modules/storage"
-
-  bucket_name = var.data_bucket_name
-  # Bucket policies that require TLS are enforced on AWS; LocalStack is plain HTTP on the Compose network.
-  enforce_tls      = local.use_managed_services
-  manage_lifecycle = local.use_managed_services
+  source           = "./modules/storage"
+  bucket_name      = "pageview-streaming-local"
+  enforce_tls      = false
+  manage_lifecycle = false
 }
-
-# AWS-only modules (VPC, MSK Serverless, two Managed Flink applications, Fargate generator, IAM,
-# CloudWatch dashboards and alarms) are added in the AWS parity stage, each gated with
-# count = local.use_managed_services ? 1 : 0.

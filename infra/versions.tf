@@ -7,6 +7,7 @@ terraform {
       version = "~> 6.75"
     }
   }
-  # The backend is chosen by launch.sh, which writes backend_override.tf for the selected target
-  # in an isolated working directory before `terraform init`.
+  backend "local" {
+    path = "/state/terraform-local.tfstate"
+  }
 }

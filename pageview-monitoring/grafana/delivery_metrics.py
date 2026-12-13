@@ -1,6 +1,8 @@
 """PromQL shared by the pipeline dashboard and its alert rules."""
 
 AGG = 'job_name="pageview_postcode_agg_stream"'
+RAW = 'job_name="pageview_raw_stream"'
+GEN = 'job_name="pageview_generator"'
 OP = "flink_taskmanager_job_task_operator_"
 
 
@@ -20,3 +22,14 @@ def missed_cutoff(window=None):
 
 def delivery_rate(numerator, window):
     return f'{numerator} / clamp_min({by_job("business_deliveries", window)}, 1)'
+
+
+def consumer_lag(by="job_name"):
+    """Records behind on Kafka, or milliseconds behind the shard tip on Kinesis. Only one exists per backend."""
+    return (f'max by ({by}) ({OP}KafkaSourceReader_KafkaConsumer_records_lag_max)'
+            f' or max by ({by}) ({OP}millisBehindLatest)')
+
+
+def postcode_views(window="$__range"):
+    """Published live pageviews per catalogue district over the window. Labels are bounded by the catalogue."""
+    return f'round(sum by (postcode) (increase({OP}postcode_pageviews{{{AGG}}}[{window}])))'

@@ -5,6 +5,8 @@ import org.apache.flink.streaming.api.watermark.Watermark;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 
@@ -16,7 +18,7 @@ class MinuteAdmissionTest {
     private static final Duration GRACE = Duration.ofSeconds(5);
 
     private static StreamRecord<VisitEvent> visit(long payload, long broker) {
-        return new StreamRecord<>(new VisitEvent("SW19", payload, broker, 0), broker);
+        return new StreamRecord<>(new VisitEvent("SW19", payload, broker, "kafka:pageviews:0@0"), broker);
     }
 
     @Test
@@ -28,7 +30,7 @@ class MinuteAdmissionTest {
             h.processElement(visit(59_000, 65_000));
             h.processElement(visit(59_000, 65_001));
             h.processElement(visit(59_000, 65_156));
-            assertThat(h.extractOutputValues()).extracting(v -> v.brokerMillis).containsExactly(64_999L);
+            assertThat(h.extractOutputValues()).extracting(v -> v.arrivalMillis).containsExactly(64_999L);
             assertThat(((StreamRecord<?>) h.getOutput().element()).getTimestamp()).isEqualTo(58_000L);
             assertThat(operator.overdueMillis(66_000)).isEqualTo(1_000L);
 
@@ -90,5 +92,20 @@ class MinuteAdmissionTest {
         }
         assertThatThrownBy(() -> new MinuteAdmission(Duration.ofMillis(-1)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** The exact millisecond either side of the deadline for the default, zero and a different configured wait. */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 5, 10})
+    void cutoffIsExclusiveAtMinuteEndPlusGrace(int graceSeconds) throws Exception {
+        long end = java.time.Instant.parse("2026-12-31T23:59:00Z").toEpochMilli() + 60_000; // crosses UTC midnight
+        long cutoff = end + graceSeconds * 1000L;
+        var operator = new MinuteAdmission(Duration.ofSeconds(graceSeconds));
+        try (var h = new OneInputStreamOperatorTestHarness<>(operator)) {
+            h.open();
+            h.processElement(visit(end - 1_000, cutoff - 1));   // +4.999 s with the default grace: counts
+            h.processElement(visit(end - 1_000, cutoff));       // +5.000 s: late, raw only
+            assertThat(h.extractOutputValues()).extracting(v -> v.arrivalMillis).containsExactly(cutoff - 1);
+        }
     }
 }

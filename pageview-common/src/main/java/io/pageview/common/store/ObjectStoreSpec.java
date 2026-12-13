@@ -30,12 +30,12 @@ public record ObjectStoreSpec(String uri, String endpoint, String region, boolea
         return new ObjectStoreSpec(
                 s.require("output.uri"),
                 s.get("s3.endpoint", null),
-                s.get("aws.region", "eu-west-2"),
+                s.get("aws.region", "eu-west-1"),
                 s.getBoolean("s3.path.style", false));
     }
 
     public static ObjectStoreSpec of(String uri) {
-        return new ObjectStoreSpec(uri, null, "eu-west-2", false);
+        return new ObjectStoreSpec(uri, null, "eu-west-1", false);
     }
 
     public ObjectStore open() {

@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pageviews by postcode</title>
+<style>
+  :root { --bg:#f7f8fa; --card:#fff; --ink:#1d2330; --muted:#677189; --line:#e3e6ec; --accent:#2f6fde;
+          --ok:#1f8a4c; --warn:#b26a00; --bad:#c23b32; --raw:#9aa5ba; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b2029; --ink:#e7eaf0; --muted:#98a2b6; --line:#2b3240; --accent:#6c9bf0;
+            --ok:#47b97a; --warn:#e0a040; --bad:#ef6b61; --raw:#56627a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; padding:16px 20px 4px; }
+  h1 { font-size:18px; margin:0; }
+  .muted { color:var(--muted); }
+  .badge { padding:2px 10px; border-radius:999px; font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .s-ok, .s-idle { background:color-mix(in srgb, var(--ok) 18%, transparent); color:var(--ok); }
+  .s-degraded, .s-stale { background:color-mix(in srgb, var(--warn) 20%, transparent); color:var(--warn); }
+  .s-unknown, .s-offline { background:color-mix(in srgb, var(--bad) 18%, transparent); color:var(--bad); }
+  main { display:grid; gap:14px; padding:12px 20px 24px; grid-template-columns:repeat(12, 1fr); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h2 { font-size:12px; font-weight:600; color:var(--muted); margin:0 0 8px; text-transform:uppercase; letter-spacing:.05em; }
+  .span3 { grid-column:span 3; } .span4 { grid-column:span 4; } .span8 { grid-column:span 8; } .span12 { grid-column:span 12; }
+  @media (max-width: 900px) { .span3, .span4, .span8 { grid-column:span 12; } }
+  .big { font-size:28px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; font-variant-numeric:tabular-nums; }
+  .kv dd { margin:0; text-align:right; font-weight:600; }
+  .kv dt { color:var(--muted); }
+  .bars .row { display:grid; grid-template-columns:56px 1fr 64px; gap:8px; align-items:center; margin:3px 0; }
+  .bars .track { background:color-mix(in srgb, var(--accent) 10%, transparent); border-radius:4px; height:16px; overflow:hidden; }
+  .bars .fill { background:var(--accent); height:100%; border-radius:4px; }
+  .bars .num { text-align:right; font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { padding:4px 6px; border-bottom:1px solid var(--line); text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  .tag { font-size:11px; padding:1px 6px; border-radius:4px; border:1px solid var(--line); color:var(--muted); }
+  .tag.missing { color:var(--bad); border-color:var(--bad); }
+  .tag.prov { color:var(--warn); border-color:var(--warn); }
+  svg text { fill:var(--ink); }
+  .legend { display:flex; gap:14px; font-size:12px; color:var(--muted); }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pageviews by postcode</h1>
+  <span id="window" class="muted">Waiting for a time range</span>
+  <span id="status" class="badge s-unknown">loading</span>
+  <span class="muted" id="updated">waiting for the first snapshot</span>
+</header>
+<main>
+  <section class="card span3"><h2>Latest published minute (UTC)</h2>
+    <div class="big" id="latestMinute">unknown</div>
+    <div class="muted" id="latestAge"></div></section>
+  <section class="card span3"><h2>Observed throughput</h2>
+    <div class="big" id="throughput">unknown</div><div class="muted">live visits per second in that minute</div></section>
+  <section class="card span3"><h2>Raw, live and gap</h2>
+    <dl class="kv"><dt>Raw recount</dt><dd id="rawTotal">unknown</dd><dt>Live counts</dt><dd id="liveTotal">unknown</dd>
+      <dt>Gap on published minutes</dt><dd id="gapTotal">unknown</dd></dl></section>
+  <section class="card span3"><h2>Delivery outcomes</h2>
+    <dl class="kv"><dt>Duplicates</dt><dd id="dups">unknown</dd><dt>Late</dt><dd id="late">unknown</dd>
+      <dt>Invalid</dt><dd id="invalid">unknown</dd><dt>Consumer lag</dt><dd id="lag">unknown</dd></dl>
+    <div class="muted" id="countersAt"></div></section>
+
+  <section class="card span4"><h2>Leader postcode <span id="leaderWindow"></span></h2>
+    <svg id="leader" viewBox="0 0 200 200" width="100%" height="220" role="img" aria-label="Leader postcode"></svg></section>
+  <section class="card span8"><h2>Top 10 postcodes by published visits</h2>
+    <div class="bars" id="top"><div class="muted">unknown</div></div></section>
+
+  <section class="card span8"><h2>Raw and live visits per minute</h2>
+    <div class="legend"><span><i class="sw" style="background:var(--raw)"></i>raw recount</span>
+      <span><i class="sw" style="background:var(--accent)"></i>live count</span></div>
+    <svg id="trend" viewBox="0 0 600 180" width="100%" height="190" role="img" aria-label="Raw and live visits per minute"></svg></section>
+  <section class="card span4"><h2>Jobs</h2><table id="jobs"><tbody><tr><td class="muted">unknown</td></tr></tbody></table></section>
+
+  <section class="card span12"><h2>Minutes</h2>
+    <div class="muted" id="probe"></div>
+    <div class="muted" id="settling" hidden>Provisional rows have final live counts. Delayed arrivals can still increase the raw count and gap.</div>
+    <table id="minutes"><thead><tr><th>Minute (UTC)</th><th>State</th><th>Raw</th><th>Live</th><th>Gap</th></tr></thead><tbody></tbody></table></section>
+</main>
+<script>
+(function () {
+  "use strict";
+  var POLL_MS = 15000, STALE_MS = 60000;
+  var lastOk = 0;
+  function $(id) { return document.getElementById(id); }
+  function num(v) { return v === null || v === undefined ? "unknown" : Number(v).toLocaleString("en-GB"); }
+  function txt(id, v) { $(id).textContent = v; }
+  function hhmm(iso) { return iso ? iso.substring(11, 16) : "unknown"; }
+  function clear(el) { while (el.firstChild) { el.removeChild(el.firstChild); } }
+  function el(tag, attrs, text) {
+    var ns = tag === "svg" || tag === "circle" || tag === "rect" || tag === "text" || tag === "line" || tag === "path"
+      ? "http://www.w3.org/2000/svg" : null;
+    var e = ns ? document.createElementNS(ns, tag) : document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+    if (text !== undefined) { e.textContent = text; }
+    return e;
+  }
+  function setStatus(s, note) {
+    var b = $("status");
+    b.className = "badge s-" + s;
+    b.textContent = s;
+    txt("updated", note);
+  }
+  function leader(s) {
+    var svg = $("leader"); clear(svg);
+    var r = 80, c = 2 * Math.PI * r;
+    svg.appendChild(el("circle", {cx: 100, cy: 100, r: r, fill: "none", stroke: "var(--line)", "stroke-width": 18}));
+    if (!s.leader) {
+      svg.appendChild(el("text", {x: 100, y: 106, "text-anchor": "middle", "font-size": 16}, "unknown"));
+      return;
+    }
+    var share = Math.max(0, Math.min(1, s.leader.share || 0));
+    svg.appendChild(el("circle", {cx: 100, cy: 100, r: r, fill: "none", stroke: "var(--accent)", "stroke-width": 18,
+      "stroke-dasharray": (share * c) + " " + c, transform: "rotate(-90 100 100)", "stroke-linecap": "round"}));
+    svg.appendChild(el("text", {x: 100, y: 92, "text-anchor": "middle", "font-size": 26, "font-weight": 700}, s.leader.postcode));
+    svg.appendChild(el("text", {x: 100, y: 122, "text-anchor": "middle", "font-size": 22}, num(s.leader.pageviews)));
+    svg.appendChild(el("text", {x: 100, y: 144, "text-anchor": "middle", "font-size": 12, fill: "var(--muted)"},
+      Math.round(share * 1000) / 10 + "% of live views"));
+  }
+  function top(s) {
+    var box = $("top"); clear(box);
+    var rows = s.top_districts || [];
+    if (!rows.length) { box.appendChild(el("div", {"class": "muted"}, s.status === "unknown" ? "unknown" : "no published minutes yet")); return; }
+    var max = rows[0].pageviews || 1;
+    rows.forEach(function (r) {
+      var row = el("div", {"class": "row"});
+      row.appendChild(el("span", {}, r.postcode));
+      var track = el("div", {"class": "track"});
+      track.appendChild(el("div", {"class": "fill", style: "width:" + Math.max(2, 100 * r.pageviews / max) + "%"}));
+      row.appendChild(track);
+      row.appendChild(el("span", {"class": "num"}, num(r.pageviews)));
+      box.appendChild(row);
+    });
+  }
+  function trend(s) {
+    var svg = $("trend"); clear(svg);
+    var pts = s.series || [];
+    if (!pts.length) { svg.appendChild(el("text", {x: 300, y: 95, "text-anchor": "middle"}, "unknown")); return; }
+    var max = 1;
+    pts.forEach(function (p) { max = Math.max(max, p.raw || 0, p.live || 0); });
+    var w = 600 / pts.length, h = 150;
+    pts.forEach(function (p, i) {
+      var x = i * w;
+      var rh = h * (p.raw || 0) / max;
+      svg.appendChild(el("rect", {x: x + w * 0.12, y: h - rh, width: w * 0.36, height: rh, fill: "var(--raw)"}));
+      if (p.live !== null && p.live !== undefined) {
+        var lh = h * p.live / max;
+        svg.appendChild(el("rect", {x: x + w * 0.52, y: h - lh, width: w * 0.36, height: lh, fill: "var(--accent)"}));
+      } else if (p.state === "missing") {
+        svg.appendChild(el("text", {x: x + w * 0.7, y: h - 4, "text-anchor": "middle", "font-size": 14, fill: "var(--bad)"}, "!"));
+      }
+      if (i % Math.ceil(pts.length / 10) === 0) {
+        svg.appendChild(el("text", {x: Math.max(18, x + w / 2), y: 172, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)"}, hhmm(p.minute)));
+      }
+    });
+    svg.appendChild(el("line", {x1: 0, y1: h, x2: 600, y2: h, stroke: "var(--line)"}));
+  }
+  function jobs(s) {
+    var body = $("jobs").tBodies[0]; clear(body);
+    (s.jobs || []).forEach(function (j) {
+      var tr = el("tr");
+      tr.appendChild(el("td", {}, j.job));
+      var cls = j.state === "RUNNING" ? "var(--ok)" : j.state === "UNKNOWN" ? "var(--muted)" : "var(--bad)";
+      tr.appendChild(el("td", {style: "color:" + cls + ";font-weight:600"}, j.state === "UNKNOWN" ? "unknown" : j.state));
+      tr.appendChild(el("td", {"class": "muted"}, j.sampled_at ? "at " + hhmm(j.sampled_at) : ""));
+      body.appendChild(tr);
+    });
+  }
+  function minutes(s) {
+    var body = $("minutes").tBodies[0]; clear(body);
+    (s.series || []).slice().reverse().forEach(function (p) {
+      var tr = el("tr");
+      tr.appendChild(el("td", {}, hhmm(p.minute)));
+      var st = el("td");
+      var tag = el("span", {"class": "tag" + (p.state === "missing" ? " missing" : p.provisional ? " prov" : "")},
+        p.provisional ? "provisional" : p.state);
+      st.appendChild(tag);
+      tr.appendChild(st);
+      tr.appendChild(el("td", {}, num(p.raw)));
+      tr.appendChild(el("td", {}, p.live === null ? (p.state === "empty" ? "0" : "not published") : num(p.live)));
+      tr.appendChild(el("td", {}, p.gap === null ? "" : num(p.gap)));
+      body.appendChild(tr);
+    });
+  }
+  function render(s) {
+    var l = s.latest_minute;
+    var end = Math.floor(Date.parse(s.generated_at) / 60000) * 60000;
+    var minutesBack = s.lookback_minutes;
+    if (Number.isFinite(end) && Number.isInteger(minutesBack) && minutesBack > 0) {
+      var start = new Date(end - minutesBack * 60000).toISOString();
+      var until = new Date(end).toISOString();
+      txt("window", minutesBack + " min · " + hhmm(start) + "–" + hhmm(until) + " UTC");
+      txt("leaderWindow", "· " + minutesBack + " min");
+    }
+    txt("probe", s.probe ? "Startup check at " + hhmm(s.probe.minute) + " UTC · " +
+      num(s.probe.raw) + " raw · " + num(s.probe.live) + " live · excluded from totals" : "");
+    $("settling").hidden = !(s.series || []).some(function (p) { return p.provisional; });
+    txt("latestMinute", l ? hhmm(l.minute) : "unknown");
+    txt("latestAge", l ? "minute ended " + l.age_seconds + " s ago" : (s.status === "idle" ? "no traffic yet" : ""));
+    txt("throughput", l ? String(l.visits_per_second) : "unknown");
+    var t = s.totals;
+    txt("rawTotal", t ? num(t.raw) : "unknown");
+    txt("liveTotal", t ? num(t.live) : "unknown");
+    txt("gapTotal", t ? num(t.gap_published_minutes) + (t.provisional ? " (provisional)" : "") : "unknown");
+    var c = s.counters || {};
+    txt("dups", num(c.duplicates)); txt("late", num(c.late)); txt("invalid", num(c.invalid));
+    txt("lag", c.lag === null || c.lag === undefined ? "unknown" : num(c.lag) + " " + (c.lag_unit || ""));
+    txt("countersAt", c.sampled_at ? "counters sampled " + hhmm(c.sampled_at) + " UTC" : "counters unavailable");
+    leader(s); top(s); trend(s); jobs(s); minutes(s);
+  }
+  function poll() {
+    var x = new XMLHttpRequest();
+    x.open("GET", "snapshot");
+    x.timeout = 10000;
+    x.onload = function () {
+      if (x.status !== 200) { offline("snapshot not available (" + x.status + ")"); return; }
+      try {
+        var s = JSON.parse(x.responseText);
+        lastOk = Date.now();
+        render(s);
+        setStatus(Date.now() - Date.parse(s.generated_at) > 180000 ? "stale" : s.status || "unknown", "snapshot generated " + (s.generated_at || "at an unknown time").replace("T", " ") + " · refreshes every 15 s");
+      } catch (e) { offline("unreadable snapshot"); }
+    };
+    x.onerror = x.ontimeout = function () { offline("dashboard unreachable"); };
+    x.send();
+  }
+  function offline(note) {
+    if (!lastOk || Date.now() - lastOk > STALE_MS) { setStatus("offline", note + " · values may be stale"); }
+  }
+  poll();
+  setInterval(poll, POLL_MS);
+}());
+</script>
+</body>
+</html>

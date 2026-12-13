@@ -48,4 +48,12 @@ class MinutePublisherTest {
         byte[] body = MinutePublisher.render(new MinuteResult(0, 0, new String[]{"A\"B"}, new long[]{1}));
         assertThat(new String(body, StandardCharsets.UTF_8)).contains("\"A\\\"B\"");
     }
+
+    @org.junit.jupiter.api.Test
+    void metricLabelsAreCatalogueDistrictsOrOther() {
+        assertThat(MinutePublisher.districtLabel("SW19")).isEqualTo("SW19");
+        assertThat(MinutePublisher.districtLabel("ec2a 1nt")).isEqualTo("EC2");
+        assertThat(MinutePublisher.districtLabel("ZZ9")).isEqualTo("other");
+        assertThat(MinutePublisher.districtLabel("<script>")).isEqualTo("other");
+    }
 }

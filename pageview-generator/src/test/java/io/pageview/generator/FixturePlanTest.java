@@ -27,20 +27,19 @@ class FixturePlanTest {
 
     @Test
     void duplicateKeepsIdAndBytesWhileRepeatVisitGetsNewId() {
-        FixturePlan p = FixturePlan.plan(t("2026-12-12T10:04:10Z"), 5000, new VisitFactory(42));
+        FixturePlan p = FixturePlan.plan(t("2026-12-12T10:03:10Z"), 5000, 42);
         var d = p.deliveries();
         assertThat(d).extracting(FixturePlan.Delivery::label).containsExactly("A", "A", "B", "C", "D", "E");
         // A and its resend: the very same visit object, so same id and identical bytes.
         assertThat(d.get(1).visit()).isSameAs(d.get(0).visit());
-        assertThat(d.get(1).duplicate()).isTrue();
         // B: identical payload bytes, different id.
         assertThat(d.get(2).visit().value()).isEqualTo(d.get(0).visit().value());
         assertThat(d.get(2).visit().eventId()).isNotEqualTo(d.get(0).visit().eventId());
     }
 
     @Test
-    void designedOutcomesMatchTheInterviewTable() {
-        FixturePlan p = FixturePlan.plan(t("2026-12-12T10:04:10Z"), 5000, new VisitFactory(1));
+    void designedOutcomesMatchTheCutoff() {
+        FixturePlan p = FixturePlan.plan(t("2026-12-12T10:03:10Z"), 5000, 1);
         assertThat(p.minuteStartMillis()).isEqualTo(t("2026-12-12T10:04:00Z"));
         assertThat(p.cutoffMillis()).isEqualTo(t("2026-12-12T10:05:05Z"));
         assertThat(p.deliveries()).extracting(FixturePlan.Delivery::designed).containsExactly(
@@ -51,16 +50,16 @@ class FixturePlanTest {
     }
 
     @Test
-    void picksTheNextMinuteWhenLeadTimeIsShortAndSkipsMinute59() {
-        assertThat(FixturePlan.plan(t("2026-12-12T10:04:40Z"), 5000, new VisitFactory(1)).minuteStartMillis())
+    void alwaysUsesTheNextFullMinuteAndSkipsMinute59() {
+        assertThat(FixturePlan.plan(t("2026-12-12T10:04:01Z"), 5000, 1).minuteStartMillis())
                 .isEqualTo(t("2026-12-12T10:05:00Z"));
-        assertThat(FixturePlan.plan(t("2026-12-12T10:58:50Z"), 5000, new VisitFactory(1)).minuteStartMillis())
+        assertThat(FixturePlan.plan(t("2026-12-12T10:58:50Z"), 5000, 1).minuteStartMillis())
                 .isEqualTo(t("2026-12-12T11:00:00Z"));
     }
 
     @Test
     void manifestExpectsFiveRawRowsAndTwoLiveRows() {
-        FixturePlan p = FixturePlan.plan(t("2026-12-12T10:04:10Z"), 5000, new VisitFactory(7));
+        FixturePlan p = FixturePlan.plan(t("2026-12-12T10:03:10Z"), 5000, 7);
         List<FixtureManifest.Acked> acked = new ArrayList<>();
         long offset = 100;
         for (FixturePlan.Delivery d : p.deliveries()) {
@@ -84,7 +83,7 @@ class FixturePlanTest {
 
     @Test
     void manifestReportsATimingMissWhenTheBrokerCrossedTheCutoff() {
-        FixturePlan p = FixturePlan.plan(t("2026-12-12T10:04:10Z"), 5000, new VisitFactory(7));
+        FixturePlan p = FixturePlan.plan(t("2026-12-12T10:03:10Z"), 5000, 7);
         List<FixtureManifest.Acked> acked = new ArrayList<>();
         long offset = 0;
         for (FixturePlan.Delivery d : p.deliveries()) {
@@ -98,9 +97,10 @@ class FixturePlanTest {
     }
 
     @Test
-    void liveFactoryIsReproducibleForPayloadsButNotIds() {
-        Visit a = new VisitFactory(99).next(1_765_533_882L);
-        Visit b = new VisitFactory(99).next(1_765_533_882L);
+    void replayingTheFixtureKeepsPayloadsButUsesFreshIds() {
+        long before = t("2026-12-12T10:03:10Z");
+        Visit a = FixturePlan.plan(before, 5000, 99).deliveries().get(0).visit();
+        Visit b = FixturePlan.plan(before, 5000, 99).deliveries().get(0).visit();
         assertThat(a.value()).isEqualTo(b.value());
         assertThat(a.eventId()).isNotEqualTo(b.eventId());
     }

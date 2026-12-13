@@ -1,24 +1,22 @@
-# Local laptop demo. Everything runs in containers; only Docker Compose v2 is required.
-#
-#   docker compose up --build -d --wait      start S3, Kafka, Flink, both jobs and live traffic
-#   docker compose run --rm fixture          play the one-minute fixture and write its ledger
-#   docker compose run --rm verify           wait for the fixture outputs and check them (non-zero on mismatch)
-#   docker compose down                      stop; volumes are kept and the next `up` resumes both jobs
-#   docker compose down -v                   clean-demo reset: drop Kafka, Flink state and Terraform state
-#
-# UIs bind to loopback only: Flink http://localhost:8081, Grafana http://localhost:3000,
-# Prometheus http://localhost:9090, LocalStack S3 http://localhost:4566.
 name: pageview-streaming
 
 x-kafka-env: &kafka-env
+  STREAM_BACKEND: kafka
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   KAFKA_TOPIC: pageviews
+
+x-traffic-env: &traffic-env
+  TPS: ${TPS:-1}
+  LATE_PERCENT: ${LATE_PERCENT:-0.1}
+  LATE_DELAY_MINUTES: ${LATE_DELAY_MINUTES:-2}
+  DUPLICATE_PERCENT: ${DUPLICATE_PERCENT:-0.1}
+  SEED: ${SEED:-1}
 
 x-s3-env: &s3-env
   OUTPUT_URI: s3://pageview-streaming-local/
   S3_ENDPOINT: http://localstack:4566
   S3_PATH_STYLE: "true"
-  AWS_REGION: eu-west-2
+  AWS_REGION: eu-west-1
   # Dummy credentials accepted by LocalStack. No real credentials are ever used locally.
   AWS_ACCESS_KEY_ID: test
   AWS_SECRET_ACCESS_KEY: test
@@ -29,8 +27,8 @@ x-flink-properties: &flink-properties
     rest.address: jobmanager
     rest.bind-address: 0.0.0.0
     jobmanager.memory.process.size: 1024m
-    taskmanager.memory.process.size: 1536m
-    taskmanager.numberOfTaskSlots: 2
+    taskmanager.memory.process.size: 2048m
+    taskmanager.numberOfTaskSlots: 3
     parallelism.default: 1
     state.backend.type: hashmap
     execution.checkpointing.dir: file:///flink-data/checkpoints
@@ -50,9 +48,8 @@ x-flink-image: &flink-image
     target: flink
 
 services:
-  # ------------------------------------------------------------------ storage
   localstack:
-    # Last token-free Community release. Pinned by digest; only S3 is enabled; no Docker socket.
+    # The pinned Community image works without a token or a mounted Docker socket.
     image: localstack/localstack:4.14.0@sha256:3ebc37595918b8accb852f8048fef2aff047d465167edd655528065b07bc364a
     environment:
       SERVICES: s3
@@ -71,8 +68,6 @@ services:
       context: .
       target: terraform
     environment:
-      TARGET: local
-      TF_VAR_data_bucket_name: pageview-streaming-local
       TF_IN_AUTOMATION: "1"
     volumes:
       - terraform-state:/state
@@ -80,7 +75,6 @@ services:
       localstack:
         condition: service_healthy
 
-  # ------------------------------------------------------------------ transport
   kafka:
     image: apache/kafka:4.3.2
     environment:
@@ -108,10 +102,8 @@ services:
       retries: 30
 
   topic-init:
-    image: pageview-streaming/generator:local
-    build:
-      context: .
-      target: generator
+    <<: *flink-image
+    entrypoint: ["java", "-XX:MaxRAMPercentage=50", "-jar", "/opt/pageview/pageview-generator.jar"]
     environment:
       <<: *kafka-env
       COMMAND: topic-init
@@ -121,13 +113,12 @@ services:
       kafka:
         condition: service_healthy
 
-  # ------------------------------------------------------------------ processing
   jobmanager:
     <<: *flink-image
     command: jobmanager
     # Stop abruptly on purpose: a graceful shutdown of a non-HA session cluster deletes the jobs' checkpoints.
     # Killing it leaves the retained checkpoints, and the next `up` resumes each job from its newest one.
-    # For a clean handover use `docker compose run --rm admin stop raw|agg` (savepoint) first.
+    # For a clean handover use `docker compose run --rm admin stop raw|agg|gen` (savepoint) first.
     stop_signal: SIGKILL
     environment:
       <<: *flink-properties
@@ -158,7 +149,7 @@ services:
     entrypoint: ["/opt/pageview/flink-admin.sh"]
     command: ["submit-all"]
     environment:
-      <<: [*kafka-env, *s3-env]
+      <<: [*kafka-env, *s3-env, *traffic-env]
       GRACE_SECONDS: ${GRACE_SECONDS:-5}
       FUTURE_SKEW_SECONDS: "60"
       DEDUP_HORIZON_SECONDS: "3600"
@@ -176,41 +167,6 @@ services:
       terraform:
         condition: service_completed_successfully
 
-  # ------------------------------------------------------------------ traffic
-  # Live traffic from `up` until `down`: DURATION_SECONDS=0 means no end.
-  generator:
-    image: pageview-streaming/generator:local
-    build:
-      context: .
-      target: generator
-    # Retry a failed generator, but don't start it alone when Docker itself restarts.
-    restart: "on-failure:3"
-    environment:
-      <<: [*kafka-env, *s3-env]
-      MODE: ${MODE:-live}
-      RATE_PER_SEC: ${RATE_PER_SEC:-1}
-      DURATION_SECONDS: ${DURATION_SECONDS:-0}
-      # Rare, always-on delivery problems for the generator's whole life: 0.05% of visits are resent with the
-      # same event_id, and 0.05% are delayed by 70 s. 70 s is more than a minute plus the grace, so every
-      # delayed visit misses its minute's cutoff: raw only, counted as late.
-      LATE_PERCENT: ${LATE_PERCENT:-0.05}
-      DELAY_SECONDS: ${DELAY_SECONDS:-70}
-      DUPLICATE_PERCENT: ${DUPLICATE_PERCENT:-0.05}
-      GRACE_SECONDS: ${GRACE_SECONDS:-5}
-      SEED: ${SEED:-}
-      # If a bounded run is configured: keep serving metrics and the 1 s progress heartbeat until stopped.
-      IDLE_AFTER_COMPLETION: "true"
-      JAVA_TOOL_OPTIONS: -Xmx256m
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS localhost:9400/health >/dev/null"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-    depends_on:
-      job-submit:
-        condition: service_completed_successfully
-
-  # ------------------------------------------------------------------ observability
   prometheus:
     image: prom/prometheus:v3.17.0
     command:
@@ -230,6 +186,11 @@ services:
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/pipeline.json
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      # Alert mail goes to the internal Mailpit only.
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_HOST: mailpit:1025
+      GF_SMTP_FROM_ADDRESS: grafana@pageview.local
+      GF_SMTP_SKIP_VERIFY: "true"
     volumes:
       - ./pageview-monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./pageview-monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
@@ -241,27 +202,52 @@ services:
       - "127.0.0.1:3000:3000"
     depends_on:
       - prometheus
+      - mailpit
 
-  # ------------------------------------------------------------------ one-shot tools (not started by `up`)
-  # The interview fixture: pauses the live generator, plays the one-minute script in the next whole minute,
-  # writes the ledger to fixtures/, resumes live traffic. Then `docker compose run --rm verify`.
-  fixture:
-    profiles: [tools]
-    image: pageview-streaming/generator:local
+  # Local inbox for alert mail. SMTP is internal; the web inbox is on loopback.
+  mailpit:
+    image: axllent/mailpit:v1.29.6
+    environment:
+      MP_MAX_MESSAGES: "500"
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+    ports:
+      - "127.0.0.1:8025:8025"
+
+  # Shared dashboard snapshot (monitor/latest.json) and the read-only page on http://localhost:8082.
+  # Also recounts recently closed minutes with DuckDB for Prometheus.
+  watch:
+    image: pageview-streaming/monitoring:local
     build:
       context: .
-      target: generator
+      target: monitoring
+    command: ["watch"]
     environment:
-      <<: [*kafka-env, *s3-env]
-      MODE: fixture
+      <<: *s3-env
+      WATCH_INTERVAL_SECONDS: "15"
       GRACE_SECONDS: ${GRACE_SECONDS:-5}
-      SEED: ${SEED:-}
-      PAUSE_PEER_URL: http://generator:9400
-      IDLE_AFTER_COMPLETION: "false"
-      JAVA_TOOL_OPTIONS: -Xmx256m
+      LATE_DELAY_MINUTES: ${LATE_DELAY_MINUTES:-2}
+      DASHBOARD_PORT: "8082"
+      # Inside the container; the host side is published on loopback only.
+      DASHBOARD_BIND: 0.0.0.0
+      FLINK_REST_URL: http://jobmanager:8081
+      PROMETHEUS_URL: http://prometheus:9090
+    ports:
+      - "127.0.0.1:8082:8082"
     depends_on:
-      generator:
-        condition: service_healthy
+      terraform:
+        condition: service_completed_successfully
+
+  fixture:
+    profiles: [tools]
+    <<: *flink-image
+    entrypoint: ["/opt/pageview/fixture.sh"]
+    environment:
+      <<: [*kafka-env, *s3-env, *traffic-env]
+      GRACE_SECONDS: ${GRACE_SECONDS:-5}
+      CHECKPOINT_INTERVAL_SECONDS: "10"
+    volumes:
+      - flink-data:/flink-data
 
   verify:
     profiles: [tools]
@@ -275,27 +261,13 @@ services:
       VERIFY_TIMEOUT_SECONDS: ${VERIFY_TIMEOUT_SECONDS:-300}
       RUN_ID: ${RUN_ID:-}
 
-  watch:
-    profiles: [watch]
-    image: pageview-streaming/monitoring:local
-    build:
-      context: .
-      target: monitoring
-    command: ["watch"]
-    environment:
-      <<: *s3-env
-      WATCH_INTERVAL_SECONDS: "15"
-    depends_on:
-      terraform:
-        condition: service_completed_successfully
-
   admin:
     profiles: [tools]
     <<: *flink-image
     entrypoint: ["/opt/pageview/flink-admin.sh"]
     command: ["status"]
     environment:
-      <<: [*kafka-env, *s3-env]
+      <<: [*kafka-env, *s3-env, *traffic-env]
       GRACE_SECONDS: ${GRACE_SECONDS:-5}
       FUTURE_SKEW_SECONDS: "60"
       DEDUP_HORIZON_SECONDS: "3600"
@@ -310,7 +282,14 @@ services:
     profiles: [tools]
     image: maven:3.9.16-eclipse-temurin-17
     working_dir: /build
-    command: ["sh", "-c", "cp -R /src/. /build && rm -rf /build/*/target && mvn -B -ntp verify -Pit"]
+    command:
+      - sh
+      - -ec
+      - |
+        cd /src
+        cp -R --parents pom.xml pageview-*/pom.xml pageview-*/src /build
+        cd /build
+        mvn -B -ntp verify -Pit
     environment:
       TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
       TESTCONTAINERS_RYUK_DISABLED: "true"

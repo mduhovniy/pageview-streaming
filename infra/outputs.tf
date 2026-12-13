@@ -3,10 +3,6 @@ output "data_bucket" {
 }
 
 output "output_uri" {
-  description = "Value for OUTPUT_URI in the generator, both jobs and the verifier."
+  description = "Base URI for the local jobs and verifier."
   value       = "s3://${module.storage.bucket_name}/"
-}
-
-output "target" {
-  value = var.target
 }

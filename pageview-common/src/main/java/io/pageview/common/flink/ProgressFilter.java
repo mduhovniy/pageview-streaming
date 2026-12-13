@@ -7,35 +7,49 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Drops progress records after they have advanced the source watermark, and counts business deliveries
- * (the denominator for duplicate and late-rate alerts).
+ * Validates transport metadata, drops progress records after they have advanced the source watermark, and counts
+ * business deliveries (the denominator for duplicate and late-rate alerts).
  */
-public class ProgressFilter extends RichFilterFunction<KafkaEnvelope> {
+public class ProgressFilter extends RichFilterFunction<PageviewEnvelope> {
 
-    private static final long serialVersionUID = 1L;
     private static final Logger LOG = LoggerFactory.getLogger(ProgressFilter.class);
 
     private transient Counter progress;
     private transient Counter business;
-    private transient Counter createTime;
+    private transient Counter untrustedArrival;
+    private transient Counter invalidMetadata;
+    private transient Counter arrivalRegressions;
+    private transient long maxArrival;
     private transient boolean warned;
 
     @Override
     public void open(OpenContext openContext) {
-        progress = getRuntimeContext().getMetricGroup().counter("progress_records");
-        business = getRuntimeContext().getMetricGroup().counter("business_deliveries");
-        createTime = getRuntimeContext().getMetricGroup().counter("non_log_append_time_records");
+        var g = getRuntimeContext().getMetricGroup();
+        progress = g.counter("progress_records");
+        business = g.counter("business_deliveries");
+        // The metric name predates the Kinesis adapter: an arrival clock the transport cannot vouch for.
+        untrustedArrival = g.counter("non_log_append_time_records");
+        invalidMetadata = g.counter("transport_metadata_invalid");
+        arrivalRegressions = g.counter("arrival_clock_regressions");
+        maxArrival = Long.MIN_VALUE;
     }
 
     @Override
-    public boolean filter(KafkaEnvelope e) {
-        if (!e.logAppendTime) {
-            createTime.inc();
+    public boolean filter(PageviewEnvelope e) {
+        if (!e.arrivalTrusted) {
+            untrustedArrival.inc();
             if (!warned) {
                 warned = true;
-                LOG.warn("record {} is not stamped with LogAppendTime; check the topic's message.timestamp.type",
-                        e.deliveryId());
+                LOG.warn("record {} has no trusted arrival time; check the topic's message.timestamp.type", e.position());
             }
+        }
+        if (e.arrivalMillis < maxArrival) {
+            arrivalRegressions.inc();
+        } else {
+            maxArrival = e.arrivalMillis;
+        }
+        if (e.metadataInvalid) {
+            invalidMetadata.inc();
         }
         if (e.progress) {
             progress.inc();

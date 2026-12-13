@@ -1,107 +1,140 @@
-# Real-time pageview counts by postcode
+# Pageview architecture
 
-**Checkout.com take-home · Architecture decision and implementation plan**
+## Target topology
 
-> Early design sketch. The [implemented pipeline](../README.md) uses two jobs, a five-second broker-time cutoff and one sorted file per populated minute. See the README for the current contracts and recovery guarantees.
-
-Choose the **Kafka track**. Run a Java 17 sample producer, one Kafka broker and one Apache Flink job with Docker Compose. The job writes the original pageviews to `raw/` and one count per postcode per UTC minute to `aggregates/`. Use DuckDB to verify the files. The streaming application needs no external database.
-
-At the stated ceiling of 100,000 visits per day, average traffic is about 1.16 events per second. Start with one Kafka partition and Flink parallelism of one. The design choices worth demonstrating are how a late visit is counted, when a file becomes readable, and what survives a restart.
-
-## Architecture
+Each environment runs the same three logical jobs at parallelism one with normal slot sharing. The generator writes to the selected stream. Two independent consumers each see every delivery. A stopped aggregation job leaves the archive running.
 
 ```mermaid
-flowchart TD
-    P["Java sample producer"] --> K["Kafka topic: pageviews"]
-    K --> S["Flink source: original Kafka value"]
-    S --> R["Raw file sink: raw/"]
-    S --> V["Parse JSON and validate timestamp"]
-    V -->|Valid| W["Event-time watermark and one-minute count by postcode"]
-    V -->|Invalid| E["Invalid-record metric"]
-    W -->|Window closes| A["Aggregate file sink: aggregates/"]
-    W -->|Window already closed| L["Late-event side output and metric"]
-    R -.-> D["DuckDB verification"]
-    A -.-> D
+flowchart LR
+    G["Flink generator"] --> S["Kafka locally or Kinesis in Ireland"]
+    S --> R["Flink raw archive"]
+    S --> A["Flink postcode counts"]
+    R -->|raw/| B["Private S3 or LocalStack"]
+    A -->|agg/| B
+    B --> D["DuckDB recount"]
+    D --> N["Read-only dashboard snapshot"]
+    H["Job and delivery metrics"] --> N
+    H --> E["Grafana alerts or CloudWatch and SNS"]
 ```
 
-Both sinks use a local volume in the demo and S3 prefixes on AWS. Flink checkpoints record source progress, window state and sink recovery information. DuckDB runs separately, once files have been committed.
+The local cluster gives each job one slot. In Ireland each job runs in a separate application. The Kafka path has passed the local fixture. The Kinesis path has passed adapter tests and awaits a managed run.
 
-## Input and output contracts
+| Module | Responsibility |
+| --- | --- |
+| `pageview-common` | Event contract, transport envelopes, source positions, deduplication and conditional storage writes |
+| `pageview-generator-stream` | Continuous rate-limited Flink source and Kafka or Kinesis sink |
+| `pageview-generator` | Local Kafka topic setup, six-delivery fixture and broker acknowledgement ledger |
+| `pageview-raw-stream` | Original bytes, UTC arrival hours and guarded updates |
+| `pageview-postcode-agg-stream` | Arrival cutoff, event-time windows and sorted output |
+| `pageview-monitoring` | Shared DuckDB queries, HTTP dashboard, watcher and Lambda handlers |
+| `infra` | LocalStack configuration at the root, separate `foundation` and `demo` roots for Ireland |
 
-| Data | Contract |
-|---|---|
-| Input | One compact, single-line UTF-8 JSON object per Kafka value. Fields are integer `user_id`, string `postcode`, string `webpage` and integer `timestamp` in epoch **seconds**. Produce valid JSON with double quotes. |
-| Raw archive | Branch before parsing. Copy the original Kafka value bytes, adding a newline only as the record delimiter. Preserve field order, spelling, whitespace and malformed single-line payloads. Treat the archive as opaque bytes when inspecting malformed records. |
-| Live aggregates | One append-only JSON row per **nonempty** postcode/window. Use UTC window start and a 64-bit count. For example, `{"postcode":"SW19","window_start":"2026-12-11T10:04:00Z","pageviews":2}`. Put multiple postcodes and minutes in a part file. |
-| User identity | The users-stream reference explains the meaning of `user_id`. Count every visit using the postcode **on that pageview**. If one person visits from SW19 and later EC2, both postcodes receive a view. A users join or CDC feed would become relevant for enrichment such as customer tier at visit time. |
+## Select the stream at deployment
 
-## Event time, late arrivals and publication
+Compose supplies environment variables. Terraform supplies equivalent [Managed Flink runtime properties](https://docs.aws.amazon.com/managed-flink/latest/java/how-properties.html). Normalize both into one validated job configuration. Select a source for each consumer and a sink for the generator at startup using `stream_backend`. Fail before submitting any job on missing, conflicting or unsupported settings.
 
-1. **Assign event time from the payload.** On the aggregate branch, validate the fields and convert epoch seconds to milliseconds. Apply a configurable upper bound on future clock skew before a record can advance the watermark. A valid historical timestamp can still be used for replay. Increment a reason-specific counter for an invalid record. Its raw payload has already branched to the archive.
-2. **Count arrivals incrementally.** Key by postcode and use a one-minute UTC tumbling window with an incremental `AggregateFunction`. The interval starting at 10:04 includes 10:04:00 through 10:04:59. A visit at exactly 10:05:00 starts the next minute.
-3. **Allow 10 seconds of out-of-order event time.** Use `WatermarkStrategy.forBoundedOutOfOrderness(Duration.ofSeconds(10))`. This is a configurable demo assumption. For example, a 10:04:58 visit can still enter its window after a 10:05:04 visit. The trigger depends on the actual watermark that has reached the window operator. In production, tune the delay against the measured late-event rate and required freshness.
-4. **Publish one live total.** Keep Flink's `allowedLateness` at zero and collect `sideOutputLateData`. When a window has closed, increment the late-event counter and keep the original visit available in `raw/`. Positive allowed lateness can cause Flink to emit revised totals. Appending both 7 and 8 for the same key would let a downstream sum incorrectly report 15.
-5. **Commit readable files.** Enable exactly-once checkpoints and explicitly roll both row-format file sinks on checkpoint. Start with a 10-second checkpoint interval locally. With timestamps tracking wall time, steady traffic and healthy checkpoints, a minute's file should typically appear around **10–20 seconds after minute-end**, plus processing and checkpoint completion time. Short intervals also produce smaller files. Give output and checkpoint data separate persistent locations.
+| Configuration | Local profile | AWS profile |
+| --- | --- | --- |
+| `stream_backend` | `kafka` | `kinesis` |
+| Destination | `kafka:9092`, topic `pageviews`, one partition, `LogAppendTime` | Run-specific stream ARN in `eu-west-1`, `PROVISIONED`, one shard, 24-hour retention |
+| First read | Groups `raw-v1` and `agg-v1`, committed offset or earliest | Two independent polling readers from `TRIM_HORIZON` on a new stream |
+| Resume | Checkpointed partition offsets | Checkpointed shard positions |
+| Identity | `user_id` key, `event_id` header, `record_type` for progress | Proposed partition keys `v1:visit:<uuid>` and `v1:progress`, with no KPL aggregation |
+| Object store | LocalStack endpoint, path style and dummy credentials | Private regional S3 through execution roles, no endpoint override |
 
-**Quiet periods.** If the source goes quiet, an event-driven watermark can stall. The demo sends progress records on the same partition to close the last populated minute.
+Keep the original value bytes untouched. A common envelope carries kind, stable ID, payload, arrival time and source position. Validate the transport metadata before applying business rules. Decode progress before counting or archiving. Use one partition or one shard for the ordered writer assumption. Persist full [Kinesis sequence numbers](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_Record.html) as decimal strings and compare numerically **within the same shard**. Never cast to a Java `long` or compare decimal text lexically. Reject cross-stream comparisons. Repartitioning, resharding and changing backends require a separate migration. Start with clean state and a fresh output prefix when switching transports.
 
-**Historical completeness.** The live row represents events admitted before closure. If historical reports must include every valid arrival, use DuckDB to recount affected postcode/minute keys from the committed raw archive and publish a versioned replacement dataset. Readers must select the published version for the key. Keep this optional reconciliation separate from the live submission.
+The current local build pins Flink 2.3.1 and Kafka connector `5.1.0-2.3`. Test the Java 17 cloud assembly against the [AWS 2.3.0 runtime](https://docs.aws.amazon.com/managed-flink/latest/java/flink-2-3.html) and [AWS-listed Kinesis source and sink](https://docs.aws.amazon.com/managed-flink/latest/java/how-flink-connectors.html) `6.0.1-2.0`. Share job logic and build tested connector-specific distributions if dependencies conflict. Verify Java compatibility, service loaders, serializer snapshots and AWS SDK isolation before rollout.
 
-**Recovery guarantee.** Restore the job from its completed checkpoint with access to the same Kafka log and output storage. Replayed source offsets should not create duplicate committed records. Two distinct Kafka records with identical payloads still count as two visits. The input provides no event ID for application-level deduplication.
+### One shard, two readers
 
-## Technology choices and AWS compatibility
+[Shared polling](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/kinesis/) avoids enhanced fan-out charges. Both consumers share [five GetRecords calls per second per shard](https://docs.aws.amazon.com/streams/latest/dev/service-sizes-and-limits.html). Each synchronous polling client loads `KinesisReadPacing` through the SDK interceptor resource. It spaces attempts by at least 500 ms, including busy reads and retries. Keep connector retry backoff and jitter. Test steady traffic, empty polls and catch-up. Tuning only the empty-read delay cannot bound busy reads. Measure throttles and iterator age. Do not add a third reader for monitoring.
 
-| Choice | Decision and trade-off |
-|---|---|
-| Java 17, Maven, Jackson, Flink DataStream | Use one language for producer, job and tests. DataStream exposes the raw-byte branch, late side output and checkpoint-aware file sink. Pin the Flink runtime, Docker image and a compatible Kafka connector. Flink 2.3.0 with Java 17 is an AWS-supported combination. |
-| Kafka Streams | A good alternative when results go to another Kafka topic. For this assignment, Flink writes both required file outputs and handles their recovery within the job. |
-| DuckDB | Run independent SQL checks over committed files, or perform a bounded historical recount. Using it as the live processor would leave Kafka progress, event-time window closure and reliable file publication to application code. |
-| Apache Iceberg | Consider it for a shared historical aggregate table if consumers need snapshot reads or published corrections. That adds catalog and file-maintenance work to a task whose immediate output is two folders. |
-| Apache Fluss | Consider it if multiple applications need continuously maintained tables, keyed lookups or a streaming changelog. The exercise already specifies the input log and has no online lookup consumer. |
+### Time and ordering
 
-| Component | Local Docker Compose | AWS equivalent |
-|---|---|---|
-| Source | Single Kafka broker in KRaft mode. Run the producer inside Compose. | Amazon MSK preserves the Kafka API. If choosing the Kinesis track instead, adapt the producer to Kinesis Data Streams and replace the Flink source connector. |
-| Compute | One JobManager and one TaskManager. Keep bootstrap servers, paths and timing knobs in configuration. | Amazon Managed Service for Apache Flink on a matching runtime. Configure connector dependencies, network access and authentication for the target source. |
-| Storage | Bind-mount output for inspection and persist checkpoints across TaskManager restarts. Give Flink processes consistent access to those paths. | Use private S3 prefixes for raw and aggregate files. On Flink 2.3, use the supported Hadoop S3 filesystem plugin for the file sink. Configure managed recovery and snapshots separately from business output. |
-| Provisioning | Compose and a repeatable job submission command. The local demonstration requires only Docker Compose. | If delivering the AWS track, include Terraform for the stream, storage, roles and managed application. For the Kafka submission, document this mapping and state which environment was actually tested. |
+Kafka append time is the current arrival clock. Kinesis [ApproximateArrivalTimestamp](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_GetRecords.html) has no guarantee of accuracy or monotonicity. Use the arrival metadata of each record for admission even when replay occurs much later. Never substitute consumer wall time.
 
-## Implementation plan
+Keep a checkpointed, nondecreasing watermark. Test small backwards jumps and a jump across a UTC hour. A record arriving behind a closed minute cannot reopen it. Report this separately from missing the deadline. For raw, load the affected hour when needed and apply the same guarded append against its stored shard position. Verify the current hour stays intact. Document any bounded reordering allowance separately from the business grace period. Do not promise identical decisions from independently stamped events near a boundary.
 
-| Order | Work | Acceptance check |
-|---|---|---|
-| 1. Bootstrap the repo | Create a Maven project, pin dependencies and images, and define the broker and Flink services in Compose. Add health checks and initialise the topic. | A fresh checkout starts on a laptop using documented commands and no cloud credentials. |
-| 2. Build the producer | Provide a seeded fixture mode and a continuous live mode. Cover multiple postcodes, repeat visitors, minute boundaries and out-of-order timestamps. | The fixture produces the same Kafka values in a known order on every clean run. |
-| 3. Implement both branches | Consume Kafka value bytes, archive them, parse and validate the aggregate branch, assign watermarks and write window counts. Add durable checkpoints and checkpoint-based rolling. | The raw branch preserves the fixture bytes. The aggregate branch emits the expected key, window start and count. |
-| 4. Verify correctness and recovery | Use JUnit 5 for parsing and boundary tests. Integrate a Kafka Testcontainer, a Flink mini-cluster and a real temporary output directory. Add an independent DuckDB recount for the valid, admitted fixture. | Tests distinguish out-of-order from post-closure events, preserve invalid input, and detect duplicate or missing committed rows after restoring from a checkpoint. |
-| 5. Package the demonstration | Publish the source in a public GitHub repository. Document prerequisites, one-command demo, expected rows, where files appear, cleanup and how to rerun from clean state. Include this diagram, key assumptions and the AWS mapping. | A reviewer can clone, run, inspect and stop the pipeline using the README. A clean run uses fresh topic, output and checkpoint state. |
+## Generator and admission
 
-### Deterministic acceptance example
+At one slot the generator queues source indexes and timestamps two checkpoint intervals ahead. It releases only entries covered by a completed checkpoint. Timers drain committed entries and keep progress flowing during quiet intervals. A restart reuses saved times. New indexes use the current clock after recovery. The queue stops the job at 20,000 pending plans if checkpoints stall. The two consumers still deduplicate independently within their configured horizon. A fresh start without state has a new run salt.
 
-Use one partition. All records below have postcode `SW19` and share a UTC date. Drive the watermark explicitly in the window test. In the end-to-end test, wait for the first aggregate to commit before publishing record 4.
+In AWS the first minute tests the configured cutoff with four distinct visits, one byte-identical duplicate and a fifth distinct visit delivered after cutoff. The generator selects a UTC minute whose deadline is near, accounting for grace. Shared dashboards separate this probe from live totals using the reported probe minute. The regular traffic controls take effect after the probe.
 
-| Arrival order | Payload time | Expected behaviour |
-|---|---|---|
-| 1 | 10:04:40 | First visit in the 10:04 window. |
-| 2 | 10:05:04 | First visit in the 10:05 window. The 10:04 window is still open. |
-| 3 | 10:04:58 | Out of order and admitted. The 10:04 count becomes 2. |
-| Progress event | 10:05:12 | A real visit in the 10:05 window. As the watermark advances past 10:05:00, the job emits `SW19 / 10:04 / 2`. |
-| 4 | 10:04:57 | Arrives after closure. The late counter increases by 1. The published 10:04 count stays 2. |
 
-The raw archive contains **five records**. An unrestricted historical recount finds **three** visits in the 10:04 minute, explaining the difference from the live total of **two**. For the restart test, process further records after a successful checkpoint, fail a TaskManager before the next checkpoint succeeds, and restore. Compare the complete committed output to an uninterrupted run.
+- Use [`DataGeneratorSource`](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/datagen/) in streaming mode with `RateLimiterStrategy.perSecond(tps)`, a very large bounded count such as `Long.MAX_VALUE` and parallelism one. The controller ends the demo. The source must not stop after a fixture or a fixed number of live minutes.
+- For each original visit, choose the late and duplicate flags independently. Use reproducible IDs and payload bytes across retries. Store pending visits, chosen times and flags in checkpointed state. Use processing-time timers to release delayed visits without blocking the source. Duplicate at release with the exact ID, payload and timestamp. Network retries still require consumer deduplication. Keep a progress signal during quiet intervals.
+- Sample a broad, seeded catalogue of [UK postcode districts](https://www.ons.gov.uk/methodology/geography/ukgeographies/postalgeography). A [faker library](https://www.datafaker.net/documentation/getting-started/) can generate candidate postcodes. Normalize case and spaces, extract the outward part and validate its shape and catalogue membership. A regex alone cannot prove allocation. Preserve `EC2` and `SW19` for the fixture and keep arbitrary postcodes out of metric labels.
+- Supply the [workflow parameters](AWS-Deployment.md#inputs) to the generator and `grace_seconds` to aggregation. Both consumers maintain independent one-hour event-ID deduplication. A new ID with the same payload is a distinct visit. Reject when `arrival_ms >= minute_end_ms + grace_seconds × 1000`. Test the exact millisecond either side. Preserve late visits in raw.
 
-## Extra bonus — implementation priorities
+## Output layout
 
-| Bonus | Recommended implementation | How to demonstrate it |
-|---|---|---|
-| Monitoring and alerting | Track received records, invalid timestamps, late arrivals, Kafka consumer lag, watermark progress and time since the last successful checkpoint. Alert on sustained checkpoint failures and on watermark stalls **while valid events continue arriving**. | Use the Flink UI locally and document the equivalent CloudWatch alarms for AWS. Inject a late record and check the counter. A quiet website alone should not raise an alert. |
-| Security | Use synthetic fixtures and keep raw payloads, user IDs and full URLs out of logs. Log Kafka partition, offset and a reason code. Keep Kafka on the Compose network and bind the Flink UI to `127.0.0.1`. For AWS, use TLS, IAM-authenticated MSK, separate producer and Flink roles, S3 Block Public Access and an analyst role scoped to aggregate output. | Send valid, far-future and valid pageviews in that order. Verify that every payload is archived, only genuine visits count, and logs contain no full event. In AWS, an aggregate reader should be able to read counts and receive an access denial for raw records. |
-| Automation | Run the fixture and integration tests in GitHub Actions with read-only repository permissions. Pin third-party actions by commit SHA. Make the local demo and CI use the same fixtures and assertions. | Show a passing commit and the command that reproduces the checks locally. Give the checkpoint/restart test priority over adding services to the demo. |
-| Diagrams | Embed the Mermaid diagram above in the public README. Label the branch before parsing, the event-time window, both sinks and the independent verifier. | GitHub renders the diagram directly. Use the late-arrival fixture to walk through the diagram in the interview. |
+```text
+raw/year=2026/day=12-12/hour-10.ndjson              one object per UTC broker-arrival hour, refreshed every 15 s
+agg/year=2026/day=12-12/hour=10/minute-04.ndjson    one object per populated UTC event minute, written once
+fixtures/latest.json                                ledger of the last fixture run (used by verify)
+```
 
-## Primary references
+An aggregate object contains one row per postcode, sorted by postcode.
 
-- [Flink 2.3 event-time watermarks](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/event-time/generating_watermarks/) · [Window lifecycle and late side outputs](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/windows/) · [FileSink rolling and commit semantics](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/filesystem/)
-- [Managed Flink 2.3 runtime and Java support](https://docs.aws.amazon.com/managed-flink/latest/java/flink-2-3.html) · [Flink S3 filesystem support](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/filesystems/s3/) · [Amazon MSK IAM authentication](https://docs.aws.amazon.com/msk/latest/developerguide/iam-access-control.html)
-- [DuckDB JSON reader](https://duckdb.org/docs/stable/data/json/loading_json) · [Iceberg maintenance](https://iceberg.apache.org/docs/latest/maintenance/) · [Fluss table types](https://fluss.apache.org/docs/table-design/overview/)
-- [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/) · [S3 security practices](https://docs.aws.amazon.com/AmazonS3/latest/userguide/security-best-practices.html) · [GitHub Actions security](https://docs.github.com/en/actions/reference/security/secure-use) · [Testcontainers for Kafka](https://java.testcontainers.org/modules/kafka/)
+```json
+{"postcode":"EC2","window_start":"2026-12-12T10:04:00Z","pageviews":1}
+{"postcode":"SW19","window_start":"2026-12-12T10:04:00Z","pageviews":3}
+```
+
+## Current Kafka processing and recovery
+
+**Two clocks.** The payload timestamp selects the UTC minute. Kafka's `LogAppendTime` decides whether the
+visit arrived before the deadline, even when Flink reads a backlog after a restart. The generator sends
+a progress record (`record_type=progress`, empty value) every second while quiet. It advances the source
+watermark and is excluded from every count and file. If the producer stops completely, the last minute waits
+for stream time to advance.
+
+**Validation.** Malformed JSON, missing or mistyped fields, and payload times more than
+`FUTURE_SKEW_SECONDS` (60) ahead of the broker are rejected from counting with a reason-coded metric.
+The generator sends one single-line JSON value per visit. Raw retains even invalid single-line values
+unchanged. It skips values containing a literal line break and increments `raw_multiline_rejected`.
+
+**S3 writes.** Small whole-object PUTs through the AWS SDK. Flink's `FileSink` would produce part files tied to
+checkpoints instead of deterministic keys. A PUT can complete before the next checkpoint, so every write is
+idempotent.
+
+- *minute objects* are created with `If-None-Match: *`. An identical replay is accepted. Different content
+  leaves the original in place and raises `minute_publish_conflicts`.
+- *raw hour objects* carry the highest included Kafka offset and a SHA-256 in object metadata. A snapshot with
+  a lower offset never replaces a newer one, an equal offset must have equal content, and replacements are
+  guarded by `If-Match: <etag>`. When the writer opens an hour whose object already exists, for example after
+  a restart without its checkpoint, it seeds its buffer from that object and skips offsets already archived. The
+  next snapshot therefore extends the hour and never truncates it.
+- A fresh aggregation job without saved state starts at its committed offsets. Counts for a minute split by
+  that restart can be incomplete. Restore a checkpoint or savepoint for continuity. If a recount of an
+  existing minute differs, the original stays in place and the conflict alert fires.
+
+Both conditional operations were verified against the pinned LocalStack image.
+
+**State and recovery.** Exactly-once checkpoints every 10 s, stable operator uids, and retained checkpoints
+on cancel or crash. Source offsets, dedup state, open minutes, timers and the current raw hour buffer restore
+together.
+
+### How the minute window closes
+
+Both jobs run at parallelism one on a single Kafka partition. At fewer than 100,000 visits per day,
+the average rate is under 1.16 visits per second.
+
+1. **Check each visit.** A watermark describes earlier input. For example, a 06:01:57 visit appended at
+   06:02:05.156 can reach an open window before the watermark catches up. `MinuteAdmission` checks
+   `brokerTime < minuteEnd + grace` on each record, including the first one after the cutoff and any
+   others in the same burst. Rejections increment `late_visits` and remain in raw.
+2. **Move to visit time.** The source watermark is the largest broker timestamp seen minus 1 ms.
+   `MinuteAdmission` sets the record timestamp to the visit time and subtracts grace once from each
+   upstream watermark. When broker time reaches 06:02:05.000, the next watermark reaches 06:01:59.999,
+   the last millisecond of the 06:01 window. Heartbeats alone can trigger this. Checkpointing the
+   last forwarded watermark prevents reopening a closed minute after clock regression. Checkpointing
+   pending minute boundaries keeps `open_minutes` and `pending_minute_overdue_ms` accurate on restore.
+3. **Count and publish.** Key by UTC minute start so all postcodes for one file share a single
+   tumbling event-time window. `CountPostcodes` increments one counter per postcode as visits arrive.
+   When the watermark closes the minute, Flink passes the map to `ToMinute` for sorting and emits
+   one result. Empty minutes produce no file. Flink cleans up the window with zero allowed lateness.
+
+See the [implementation plan](Pageviews-Implementation-Plan.md) for the tests required before enabling the managed path.

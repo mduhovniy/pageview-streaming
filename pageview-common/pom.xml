@@ -44,7 +44,7 @@
             <artifactId>slf4j-api</artifactId>
         </dependency>
 
-        <!-- Flink classes are used only by the two jobs; the generator never loads them. -->
+        <!-- Flink and connector classes are used only by the jobs; the standalone fixture generator never loads them. -->
         <dependency>
             <groupId>org.apache.flink</groupId>
             <artifactId>flink-streaming-java</artifactId>
@@ -53,6 +53,11 @@
         <dependency>
             <groupId>org.apache.flink</groupId>
             <artifactId>flink-connector-kafka</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-connector-aws-kinesis-streams</artifactId>
             <scope>provided</scope>
         </dependency>
         <dependency>

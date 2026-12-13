@@ -1,7 +1,7 @@
 package io.pageview.agg;
 
 import io.pageview.common.Settings;
-import io.pageview.common.flink.KafkaEnvelope;
+import io.pageview.common.flink.PageviewEnvelope;
 import io.pageview.common.flink.PageviewSource;
 import io.pageview.common.flink.ProgressFilter;
 import io.pageview.common.store.InMemoryObjectStore;
@@ -11,6 +11,9 @@ import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import io.pageview.common.flink.Envelopes;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -47,7 +50,7 @@ class AggregationPipelineTest {
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         env.setParallelism(1);
         env.getConfig().setAutoWatermarkInterval(0);
-        PostcodeAggregationJob.build(env.fromData(input, TypeInformation.of(KafkaEnvelope.class)),
+        PostcodeAggregationJob.build(env.fromData(input, TypeInformation.of(PageviewEnvelope.class)),
                 Settings.of(Map.of()), ObjectStoreSpec.of("memory://" + store));
         env.execute("cutoff-burst");
 
@@ -61,29 +64,31 @@ class AggregationPipelineTest {
                 new MinuteResult(m + 60_000, m + 125_000, new String[]{"W1"}, new long[]{1})));
     }
 
-    @Test
-    void interviewFixtureProducesOneMinuteObjectWithTwoRows() throws Exception {
+    /** The same fixture through both adapters gives byte-identical output. */
+    @ParameterizedTest
+    @EnumSource(Envelopes.Transport.class)
+    void interviewFixtureProducesOneMinuteObjectWithTwoRows(Envelopes.Transport transport) throws Exception {
         String a = UUID.randomUUID().toString();
         String ab = json(9_000_001, "SW19", t("2026-12-12T10:04:42Z") / 1000);
-        List<KafkaEnvelope> in = new ArrayList<>();
+        List<PageviewEnvelope> in = new ArrayList<>();
         long o = 0;
-        in.add(visit(o++, a, ab, t("2026-12-12T10:04:42Z")));                                    // A
-        in.add(visit(o++, a, ab, t("2026-12-12T10:04:43Z")));                                    // A again
-        in.add(visit(o++, UUID.randomUUID().toString(), ab, t("2026-12-12T10:04:44Z")));         // B
-        in.add(progress(o++, t("2026-12-12T10:04:50Z")));
-        in.add(visit(o++, UUID.randomUUID().toString(),
+        in.add(transport.visit(o++, a, ab, t("2026-12-12T10:04:42Z")));                                    // A
+        in.add(transport.visit(o++, a, ab, t("2026-12-12T10:04:43Z")));                                    // A again
+        in.add(transport.visit(o++, UUID.randomUUID().toString(), ab, t("2026-12-12T10:04:44Z")));         // B
+        in.add(transport.progress(o++, t("2026-12-12T10:04:50Z")));
+        in.add(transport.visit(o++, UUID.randomUUID().toString(),
                 json(9_000_002, "EC2", t("2026-12-12T10:04:57Z") / 1000), t("2026-12-12T10:04:57Z")));  // C
-        in.add(visit(o++, UUID.randomUUID().toString(),
+        in.add(transport.visit(o++, UUID.randomUUID().toString(),
                 json(9_000_003, "SW19", t("2026-12-12T10:04:58Z") / 1000), t("2026-12-12T10:05:03Z"))); // D
-        in.add(visit(o++, UUID.randomUUID().toString(),
+        in.add(transport.visit(o++, UUID.randomUUID().toString(),
                 json(9_000_004, "SW19", t("2026-12-12T10:04:59Z") / 1000), t("2026-12-12T10:05:07Z"))); // E late
-        in.add(visit(o++, UUID.randomUUID().toString(), "not json", t("2026-12-12T10:05:08Z")));       // invalid
-        in.add(progress(o++, t("2026-12-12T10:05:10Z")));
+        in.add(transport.visit(o++, UUID.randomUUID().toString(), "not json", t("2026-12-12T10:05:08Z")));       // invalid
+        in.add(transport.progress(o++, t("2026-12-12T10:05:10Z")));
 
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         env.setParallelism(1);
-        DataStream<KafkaEnvelope> source = env.fromData(in, TypeInformation.of(KafkaEnvelope.class))
-                .assignTimestampsAndWatermarks(PageviewSource.brokerTimeWatermarks())
+        DataStream<PageviewEnvelope> source = env.fromData(in, TypeInformation.of(PageviewEnvelope.class))
+                .assignTimestampsAndWatermarks(PageviewSource.arrivalTimeWatermarks())
                 .filter(new ProgressFilter());
         PostcodeAggregationJob.build(source, Settings.of(Map.of()), ObjectStoreSpec.of("memory://" + store));
         env.execute("agg-fixture");

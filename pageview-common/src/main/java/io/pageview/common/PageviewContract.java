@@ -5,7 +5,7 @@ package io.pageview.common;
  */
 public final class PageviewContract {
 
-    /** Default topic. One partition, {@code message.timestamp.type=LogAppendTime}. */
+    /** Default Kafka topic. One partition, {@code message.timestamp.type=LogAppendTime}. */
     public static final String TOPIC = "pageviews";
 
     /** Kafka header carrying a UTF-8 UUID, created once per logical visit. */
@@ -23,6 +23,25 @@ public final class PageviewContract {
     /** Consumer group of the postcode aggregation job. */
     public static final String AGG_GROUP = "agg-v1";
 
+    /** Kinesis partition key of a visit: {@code v1:visit:<uuid>}. Kinesis has no headers, so identity lives here. */
+    public static final String KINESIS_VISIT_KEY_PREFIX = "v1:visit:";
+
+    /** Kinesis partition key of a progress record. */
+    public static final String KINESIS_PROGRESS_KEY = "v1:progress";
+
     private PageviewContract() {
+    }
+
+    /** True when the value is a 36-character UUID. */
+    public static boolean isUuid(String s) {
+        if (s == null || s.length() != 36) {
+            return false;
+        }
+        try {
+            java.util.UUID.fromString(s);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 }

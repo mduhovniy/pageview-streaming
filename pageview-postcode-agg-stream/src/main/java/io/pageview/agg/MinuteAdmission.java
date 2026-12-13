@@ -19,14 +19,12 @@ import java.util.List;
 import java.util.concurrent.ConcurrentSkipListSet;
 
 /**
- * Switch from broker time to visit time immediately before windowing. A normal timestamp assigner here
+ * Switch from arrival time to visit time immediately before windowing. A normal timestamp assigner here
  * would discard upstream watermarks, including those advanced by heartbeats filtered out at the source.
  * Flink owns the window contents, firing and cleanup.
  */
 final class MinuteAdmission extends AbstractStreamOperator<VisitEvent>
         implements OneInputStreamOperator<VisitEvent, VisitEvent> {
-
-    private static final long serialVersionUID = 1L;
 
     private final long graceMillis;
     private transient Counter accepted;
@@ -72,7 +70,10 @@ final class MinuteAdmission extends AbstractStreamOperator<VisitEvent>
         var metrics = getMetricGroup();
         accepted = metrics.counter("accepted_visits");
         late = metrics.counter("late_visits");
+        metrics.addGroup("KinesisAnalytics").gauge("VisitLate", (Gauge<Long>) late::getCount);
         regressions = metrics.counter("late_after_close_before_cutoff");
+        metrics.addGroup("KinesisAnalytics").gauge("MinuteOverdueMillis",
+                (Gauge<Long>) () -> overdueMillis(System.currentTimeMillis()));
         metrics.gauge("open_minutes", (Gauge<Integer>) pending::size);
         metrics.gauge("pending_minute_overdue_ms", (Gauge<Long>) () -> overdueMillis(System.currentTimeMillis()));
     }
@@ -86,13 +87,13 @@ final class MinuteAdmission extends AbstractStreamOperator<VisitEvent>
     public void processElement(StreamRecord<VisitEvent> record) {
         VisitEvent visit = record.getValue();
         long end = OutputLayout.minuteStart(visit.eventMillis) + OutputLayout.MINUTE_MS;
-        // A record arrives before the watermark it advances. Check its own broker time on every visit.
-        if (visit.brokerMillis >= end + graceMillis) {
+        // A record arrives before the watermark it advances. Check its own arrival time on every visit.
+        if (visit.arrivalMillis >= end + graceMillis) {
             late.inc();
             return;
         }
         if (end - 1 <= watermark) {
-            // A backwards broker clock must not reopen a window, including just after a restore.
+            // A backwards arrival clock must not reopen a window, including just after a restore.
             late.inc();
             regressions.inc();
             return;
@@ -104,12 +105,12 @@ final class MinuteAdmission extends AbstractStreamOperator<VisitEvent>
 
     @Override
     public void processWatermark(Watermark mark) throws Exception {
-        // Source watermark = highest broker timestamp - 1. A window fires at end - 1, so shift once.
-        long brokerWatermark = mark.getTimestamp();
-        if (brokerWatermark <= Long.MIN_VALUE + graceMillis) {
+        // Source watermark = highest arrival timestamp - 1. A window fires at end - 1, so shift once.
+        long arrivalWatermark = mark.getTimestamp();
+        if (arrivalWatermark <= Long.MIN_VALUE + graceMillis) {
             return;
         }
-        long next = brokerWatermark == Long.MAX_VALUE ? Long.MAX_VALUE : brokerWatermark - graceMillis;
+        long next = arrivalWatermark == Long.MAX_VALUE ? Long.MAX_VALUE : arrivalWatermark - graceMillis;
         if (next > watermark) {
             watermark = next;
             super.processWatermark(new Watermark(next));

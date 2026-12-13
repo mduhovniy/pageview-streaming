@@ -12,7 +12,6 @@ import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
@@ -22,6 +21,7 @@ import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -85,12 +85,11 @@ public final class TopicInit {
     }
 
     private static void probe(String bootstrap, String topic, Map<String, String> clientProps) throws Exception {
-        GeneratorMetrics metrics = new GeneratorMetrics();
         RecordMetadata md;
-        try (Producer<byte[], byte[]> kp = PageviewProducer.kafkaProducer(bootstrap, clientProps);
-             PageviewProducer producer = new PageviewProducer(kp, topic, metrics)) {
-            md = producer.sendProgress().get(30, TimeUnit.SECONDS);
+        try (var producer = new PageviewProducer(PageviewProducer.kafkaProducer(bootstrap, clientProps), topic)) {
+            md = producer.sendProgress();
         }
+
         Properties c = new Properties();
         c.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrap);
         c.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class.getName());
@@ -107,7 +106,9 @@ public final class TopicInit {
                     if (r.offset() != md.offset()) {
                         continue;
                     }
-                    boolean header = r.headers().lastHeader(PageviewContract.HEADER_RECORD_TYPE) != null;
+                    var type = r.headers().lastHeader(PageviewContract.HEADER_RECORD_TYPE);
+                    boolean header = type != null && PageviewContract.RECORD_TYPE_PROGRESS.equals(
+                            new String(type.value(), StandardCharsets.UTF_8));
                     if (r.timestampType() != TimestampType.LOG_APPEND_TIME || !header) {
                         throw new IllegalStateException("Probe read back with timestampType=" + r.timestampType()
                                 + " header=" + header);

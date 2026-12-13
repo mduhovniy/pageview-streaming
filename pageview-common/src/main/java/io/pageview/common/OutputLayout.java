@@ -33,7 +33,7 @@ public final class OutputLayout {
         return Math.floorDiv(epochMillis, HOUR_MS) * HOUR_MS;
     }
 
-    /** Raw archive key for the UTC hour in which Kafka appended the record. */
+    /** Raw archive key for the UTC hour in which the record arrived on the stream. */
     public static String rawHourKey(long brokerMillis) {
         ZonedDateTime t = utc(brokerMillis);
         return String.format(Locale.ROOT, "%syear=%04d/day=%02d-%02d/hour-%02d.ndjson",

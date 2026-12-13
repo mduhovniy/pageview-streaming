@@ -1,7 +1,8 @@
 package io.pageview.raw;
 
 import io.pageview.common.OutputLayout;
-import io.pageview.common.flink.KafkaEnvelope;
+import io.pageview.common.flink.PageviewEnvelope;
+import io.pageview.common.stream.SourcePosition;
 import io.pageview.common.store.ObjectStore;
 import io.pageview.common.store.ObjectStoreSpec;
 import io.pageview.common.store.Publishers;
@@ -22,19 +23,24 @@ import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.time.Duration;
+import java.util.Map;
+import java.util.Optional;
 
 /**
- * Archives original value bytes into one NDJSON object per UTC broker-arrival hour.
+ * Archives original value bytes into one NDJSON object per UTC arrival hour.
  *
  * <p>Single writer (constant key) with one active hour buffer in checkpointed state. Every
- * {@code refreshInterval} the current hour's object is replaced if new visits arrived. When broker time passes
+ * {@code refreshInterval} the current hour's object is replaced if new visits arrived. When arrival time passes
  * the hour end (or a record for a later hour arrives) the hour is flushed one last time and dropped from state.
  * Values are copied byte-for-byte plus one LF. A value containing CR or LF cannot be framed as one NDJSON line,
  * so it is counted and skipped rather than altered.
+ *
+ * <p>Every object records its stream and highest source position. Positions are compared numerically within one
+ * partition or shard, never as {@code long} and never across streams. A record whose arrival clock went back into
+ * an already closed hour is appended to that hour's object with the same guard, leaving the current hour intact.
  */
-public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, String> {
+public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelope, String> {
 
-    private static final long serialVersionUID = 1L;
     private static final Logger LOG = LoggerFactory.getLogger(RawHourWriter.class);
 
     private final ObjectStoreSpec spec;
@@ -43,7 +49,10 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
     private transient ObjectStore store;
     private transient ListState<byte[]> lines;
     private transient ValueState<Long> activeHour;
-    private transient ValueState<Long> maxOffset;
+    private transient ValueState<String> positionStream;
+    private transient ValueState<String> maxSequence;
+    /** Kafka offset state written before the transport adapters; migrated on first use, then cleared. */
+    private transient ValueState<Long> legacyMaxOffset;
     private transient ValueState<Long> records;
     private transient ValueState<Long> dirtySince;
 
@@ -55,9 +64,9 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
     private transient Counter hoursClosed;
     private transient Counter seeded;
     private transient Counter alreadyArchived;
+    private transient Counter closedHourAppends;
     private transient volatile long dirtySinceMirror;
     private transient volatile long lastPublishMillis;
-    private transient volatile long lastPublishedOffset;
 
     public RawHourWriter(ObjectStoreSpec spec, Duration refreshInterval) {
         this.spec = spec;
@@ -70,7 +79,9 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
         var rc = getRuntimeContext();
         lines = rc.getListState(new ListStateDescriptor<>("hour-lines", PrimitiveArrayTypeInfo.BYTE_PRIMITIVE_ARRAY_TYPE_INFO));
         activeHour = rc.getState(new ValueStateDescriptor<>("active-hour", Types.LONG));
-        maxOffset = rc.getState(new ValueStateDescriptor<>("max-offset", Types.LONG));
+        positionStream = rc.getState(new ValueStateDescriptor<>("position-stream", Types.STRING));
+        maxSequence = rc.getState(new ValueStateDescriptor<>("max-sequence", Types.STRING));
+        legacyMaxOffset = rc.getState(new ValueStateDescriptor<>("max-offset", Types.LONG));
         records = rc.getState(new ValueStateDescriptor<>("records", Types.LONG));
         dirtySince = rc.getState(new ValueStateDescriptor<>("dirty-since", Types.LONG));
         var g = rc.getMetricGroup();
@@ -82,25 +93,27 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
         hoursClosed = g.counter("raw_hours_closed");
         seeded = g.counter("raw_hours_seeded_from_existing");
         alreadyArchived = g.counter("raw_records_already_archived");
+        closedHourAppends = g.counter("raw_closed_hour_appends");
         g.gauge("raw_unpublished_age_ms", (Gauge<Long>) () ->
                 dirtySinceMirror == 0 ? 0L : Math.max(0, System.currentTimeMillis() - dirtySinceMirror));
         g.gauge("raw_last_publish_timestamp_seconds", (Gauge<Long>) () -> lastPublishMillis / 1000L);
-        g.gauge("raw_last_published_offset", (Gauge<Long>) () -> lastPublishedOffset);
     }
 
     @Override
-    public void processElement(KafkaEnvelope e, Context ctx, Collector<String> out) throws Exception {
+    public void processElement(PageviewEnvelope e, Context ctx, Collector<String> out) throws Exception {
         if (containsLineBreak(e.value)) {
             multiline.inc();
-            LOG.warn("skipped offset={} reason=multiline_value", e.offset);
+            LOG.warn("skipped position={} reason=multiline_value", e.position());
             return;
         }
-        long hour = OutputLayout.hourStart(e.brokerTimestamp);
+        SourcePosition position = e.position();
+        long hour = OutputLayout.hourStart(e.arrivalMillis);
         Long active = activeHour.value();
         if (active != null && hour < active) {
-            // Broker clock went backwards across an hour: keep it in the open hour, never reopen a closed one.
+            // The arrival clock went back into a closed hour. Never reopen it in state; append to its object.
             regressions.inc();
-            hour = active;
+            appendToClosedHour(hour, e.value, position);
+            return;
         }
         if (active != null && hour > active) {
             closeHour(active, out);
@@ -109,19 +122,18 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
         if (active == null) {
             activeHour.update(hour);
             ctx.timerService().registerEventTimeTimer(hour + OutputLayout.HOUR_MS);
-            seedFromExistingObject(hour);
+            seedFromExistingObject(hour, position.stream());
         }
-        Long archivedUpTo = maxOffset.value();
-        if (archivedUpTo != null && e.offset <= archivedUpTo) {
+        Optional<SourcePosition> archivedUpTo = archivedPosition(position.stream());
+        // Throws on a different stream: switching transports needs clean state and a fresh output prefix.
+        if (archivedUpTo.isPresent() && !position.isAfter(archivedUpTo.get())) {
             // Already in the hour object we seeded from (a restart without this job's state).
             alreadyArchived.inc();
             return;
         }
-        byte[] line = new byte[e.value.length + 1];
-        System.arraycopy(e.value, 0, line, 0, e.value.length);
-        line[e.value.length] = '\n';
-        lines.add(line);
-        maxOffset.update(e.offset);
+        lines.add(line(e.value));
+        positionStream.update(position.stream());
+        maxSequence.update(position.sequence());
         Long n = records.value();
         records.update(n == null ? 1L : n + 1);
         appended.inc();
@@ -131,6 +143,72 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
             dirtySinceMirror = now;
             ctx.timerService().registerProcessingTimeTimer(now + refreshMillis);
         }
+    }
+
+    private Optional<SourcePosition> archivedPosition(String stream) throws Exception {
+        Long legacy = legacyMaxOffset.value();
+        if (legacy != null) {
+            // Restored from a savepoint taken before the adapters: a Kafka offset of this job's own partition.
+            legacyMaxOffset.clear();
+            if (maxSequence.value() == null && stream.startsWith("kafka:")) {
+                positionStream.update(stream);
+                maxSequence.update(Long.toString(legacy));
+            }
+        }
+        String seq = maxSequence.value();
+        return seq == null ? Optional.empty() : Optional.of(new SourcePosition(positionStream.value(), seq));
+    }
+
+    private static byte[] line(byte[] value) {
+        byte[] line = new byte[value.length + 1];
+        System.arraycopy(value, 0, line, 0, value.length);
+        line[value.length] = '\n';
+        return line;
+    }
+
+    /**
+     * Guarded append to the object of an earlier hour. The record is skipped when that object already holds its
+     * position; otherwise the extended body replaces the object only if its ETag is unchanged.
+     */
+    private void appendToClosedHour(long hour, byte[] value, SourcePosition position) {
+        String key = OutputLayout.rawHourKey(hour);
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            Optional<ObjectStore.StoredObject> existing = store.get(key);
+            if (existing.isEmpty()) {
+                Map<String, String> meta = Map.of(Publishers.META_SHA256, io.pageview.common.Digests.sha256Hex(line(value)),
+                        Publishers.META_SOURCE, position.stream(), Publishers.META_MAX_SEQUENCE, position.sequence(),
+                        Publishers.META_RECORDS, "1");
+                if (store.createIfAbsent(key, line(value), meta)) {
+                    closedHourAppends.inc();
+                    LOG.info("raw closed hour {} created by a regressed arrival at {}", key, position);
+                    return;
+                }
+                continue;
+            }
+            ObjectStore.StoredObject obj = existing.get();
+            Optional<SourcePosition> stored = Publishers.storedPosition(obj.info().metadata(), position.stream());
+            if (stored.isPresent() && !position.isAfter(stored.get())) {
+                alreadyArchived.inc();
+                return;
+            }
+            byte[] body = obj.body();
+            if (body.length > 0 && body[body.length - 1] != '\n') {
+                throw new IllegalStateException("Existing raw object " + key + " does not end with a line feed");
+            }
+            byte[] extended = new byte[body.length + value.length + 1];
+            System.arraycopy(body, 0, extended, 0, body.length);
+            System.arraycopy(line(value), 0, extended, body.length, value.length + 1);
+            long n = parseLong(obj.info().metadata().get(Publishers.META_RECORDS), 0L) + 1;
+            Map<String, String> meta = Map.of(Publishers.META_SHA256, io.pageview.common.Digests.sha256Hex(extended),
+                    Publishers.META_SOURCE, position.stream(), Publishers.META_MAX_SEQUENCE, position.sequence(),
+                    Publishers.META_RECORDS, Long.toString(n));
+            if (store.replaceIfMatch(key, extended, meta, obj.info().etag())) {
+                closedHourAppends.inc();
+                LOG.info("raw closed hour {} extended by a regressed arrival at {} records={}", key, position, n);
+                return;
+            }
+        }
+        throw new IllegalStateException("Could not append to closed raw hour " + key);
     }
 
     @Override
@@ -151,10 +229,10 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
     /**
      * Opening an hour whose object already exists means this writer has no buffer for data it published before,
      * for example after a restart without its checkpoint. Start from the published bytes instead of an empty
-     * buffer, so the next snapshot extends the object rather than replacing it. Single partition: offsets order
-     * the whole topic.
+     * buffer, so the next snapshot extends the object rather than replacing it. Single partition or shard: its
+     * positions order the whole stream.
      */
-    private void seedFromExistingObject(long hour) throws Exception {
+    private void seedFromExistingObject(long hour, String stream) throws Exception {
         String key = OutputLayout.rawHourKey(hour);
         var existing = store.get(key);
         if (existing.isEmpty() || existing.get().body().length == 0) {
@@ -166,11 +244,16 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
         }
         var meta = existing.get().info().metadata();
         lines.add(body);
-        maxOffset.update(parseLong(meta.get(Publishers.META_MAX_OFFSET), -1L));
+        Optional<SourcePosition> stored = Publishers.storedPosition(meta, stream);
+        legacyMaxOffset.clear();
+        if (stored.isPresent()) {
+            positionStream.update(stored.get().stream());
+            maxSequence.update(stored.get().sequence());
+        }
         records.update(parseLong(meta.get(Publishers.META_RECORDS), 0L));
         seeded.inc();
-        LOG.info("raw hour {} seeded from existing object: records={} max_offset={}", key, records.value(),
-                maxOffset.value());
+        LOG.info("raw hour {} seeded from existing object: records={} max_position={}", key, records.value(),
+                stored.map(Object::toString).orElse("unknown"));
     }
 
     private static long parseLong(String v, long dflt) {
@@ -187,7 +270,9 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
         }
         lines.clear();
         activeHour.clear();
-        maxOffset.clear();
+        positionStream.clear();
+        maxSequence.clear();
+        legacyMaxOffset.clear();
         records.clear();
         dirtySince.clear();
         dirtySinceMirror = 0;
@@ -200,9 +285,9 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
             bos.write(l);
         }
         String key = OutputLayout.rawHourKey(hour);
-        long offset = maxOffset.value();
+        SourcePosition position = new SourcePosition(positionStream.value(), maxSequence.value());
         long n = records.value();
-        Publishers.SnapshotOutcome outcome = Publishers.publishSnapshot(store, key, bos.toByteArray(), offset, n);
+        Publishers.SnapshotOutcome outcome = Publishers.publishSnapshot(store, key, bos.toByteArray(), position, n);
         if (outcome == Publishers.SnapshotOutcome.SKIPPED_NEWER_EXISTS) {
             snapshotSkips.inc();
         } else {
@@ -211,8 +296,7 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, KafkaEnvelope, 
         dirtySince.clear();
         dirtySinceMirror = 0;
         lastPublishMillis = System.currentTimeMillis();
-        lastPublishedOffset = offset;
-        LOG.info("raw snapshot {} {} records={} max_offset={}", key, outcome, n, offset);
+        LOG.info("raw snapshot {} {} records={} max_position={}", key, outcome, n, position);
         out.collect(key);
     }
 

@@ -44,12 +44,12 @@ class RawKafkaIT {
         KafkaFixture.produceInterviewFixture(KAFKA.getBootstrapServers(), topic);
 
         Settings s = Settings.of(Map.of(
-                "KAFKA_BOOTSTRAP_SERVERS", KAFKA.getBootstrapServers(),
+                "STREAM_BACKEND", "kafka", "KAFKA_BOOTSTRAP_SERVERS", KAFKA.getBootstrapServers(),
                 "KAFKA_TOPIC", topic,
                 "RAW_REFRESH_SECONDS", "1",
                 "CHECKPOINT_INTERVAL_SECONDS", "1"));
         StreamExecutionEnvironment env = JobSetup.environment(s);
-        RawPageviewJob.build(PageviewSource.businessRecords(env, s, PageviewContract.RAW_GROUP), s,
+        RawPageviewJob.build(PageviewSource.businessRecords(env, io.pageview.common.stream.StreamConfig.from(s, io.pageview.common.stream.StreamConfig.Role.SOURCE, PageviewContract.RAW_GROUP)), s,
                 ObjectStoreSpec.of("memory://" + store));
         JobClient job = env.executeAsync("raw-it");
         String ab = Envelopes.json(9_000_001, "SW19", Envelopes.t("2026-12-12T10:04:42Z") / 1000);

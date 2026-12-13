@@ -1,9 +1,9 @@
 import json, sys
+from delivery_metrics import AGG, OP, by_job, delivery_rate, missed_cutoff
+
 OUT = sys.argv[1]
 DS = {"type": "prometheus", "uid": "prometheus"}
 RAW = 'job_name="pageview_raw_stream"'
-AGG = 'job_name="pageview_postcode_agg_stream"'
-OP = "flink_taskmanager_job_task_operator_"
 
 def ts(title, targets, x, y, w=12, h=8, unit="short", desc=""):
     return {"type": "timeseries", "title": title, "description": desc, "datasource": DS,
@@ -80,19 +80,21 @@ pipe = [
     stat("Publish conflicts", f'{OP}minute_publish_conflicts{{{AGG}}}', 19, 6, w=5, thresholds=bad(1)),
     stat("Accepted visits", f'{OP}accepted_visits{{{AGG}}}', 0, 10),
     stat("Duplicates (agg)", f'{OP}duplicates{{{AGG}}}', 4, 10),
-    stat("Late visits", f'{OP}late_visits{{{AGG}}}', 8, 10, desc="Arrived after minuteEnd + grace: kept in raw, not counted live."),
+    stat("Late visits", missed_cutoff(), 8, 10, desc="Kafka appended these visits at or after minute end plus grace."),
     stat("Invalid records", f'{OP}invalid_records{{{AGG}}}', 12, 10, thresholds=warn(1)),
     stat("Business deliveries (agg)", f'{OP}business_deliveries{{{AGG}}}', 16, 10),
     stat("Minutes published", f'{OP}minutes_published{{{AGG}}}', 20, 10),
     ts("Aggregation outcomes per minute", [
         (f'increase({OP}accepted_visits{{{AGG}}}[1m])', "accepted"),
         (f'increase({OP}duplicates{{{AGG}}}[1m])', "duplicate"),
-        (f'increase({OP}late_visits{{{AGG}}}[1m])', "late"),
+        (missed_cutoff("1m"), "late"),
+        (by_job("late_after_close_before_cutoff", "1m"), "on time, already closed"),
         (f'increase({OP}invalid_records{{{AGG}}}[1m])', "invalid")], 0, 14),
     ts("Late and duplicate rate (5 min)", [
-        (f'increase({OP}late_visits{{{AGG}}}[5m]) / clamp_min(increase({OP}business_deliveries{{{AGG}}}[5m]), 1)', "late rate"),
-        (f'increase({OP}duplicates{{{AGG}}}[5m]) / clamp_min(increase({OP}business_deliveries{{{AGG}}}[5m]), 1)', "duplicate rate")],
-       12, 14, unit="percentunit"),
+        (delivery_rate(missed_cutoff("5m"), "5m"), "late rate"),
+        (delivery_rate(by_job("duplicates", "5m"), "5m"), "duplicate rate")],
+       12, 14, unit="percentunit",
+       desc="Late means Kafka appended the visit at or after its cutoff. On-time replays appear separately in Aggregation outcomes. A small number of deliveries can yield a high percentage when traffic stops."),
     row("Raw archive (raw-v1)", 22),
     stat("Raw snapshot age", f'time() - {OP}raw_last_publish_timestamp_seconds{{{RAW}}}', 0, 23, w=5, unit="s", decimals=0,
          desc="Seconds since the current hour object was last replaced. Only grows while new data waits."),
@@ -106,7 +108,7 @@ pipe = [
         (f'increase({OP}duplicates{{{RAW}}}[1m])', "duplicate"),
         (f'increase({OP}raw_snapshot_writes{{{RAW}}}[1m])', "snapshot writes")], 0, 27),
     ts("Checkpoint duration", [('flink_jobmanager_job_lastCheckpointDuration', "{{job_name}}")], 12, 27, unit="ms"),
-    ts("Event-time watermark lag", [(f'{OP}watermarkLag{{operator_name=~"Kafka.*"}}', "{{job_name}}")], 0, 35, unit="ms",
+    ts("Event-time watermark lag", [(f'{OP}watermarkLag{{operator_name=~".*Kafka.*"}}', "{{job_name}}")], 0, 35, unit="ms",
        desc="Wall clock minus broker-time watermark at the source. Progress records keep it low while traffic pauses."),
     ts("Consumer lag", [(f'{OP}KafkaSourceReader_KafkaConsumer_records_lag_max', "{{job_name}}")], 12, 35),
 ]

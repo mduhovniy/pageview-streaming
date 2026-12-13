@@ -101,6 +101,11 @@ submit() {
   if [ -n "$rp" ]; then
     log "$name resuming from $rp"
     args+=(-s "file://$rp")
+    # One-time upgrade only. Drain all minutes before retiring the old keyed counter.
+    if [ "$job" = agg ] && [ "${MIGRATE_DRAINED_COUNTER:-false}" = true ]; then
+      log "Restoring source and dedup state, skipping the retired minute-counter operator"
+      args+=(--allowNonRestoredState)
+    fi
   else
     log "$name starting without saved state"
   fi

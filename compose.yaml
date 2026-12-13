@@ -1,6 +1,7 @@
 # Local laptop demo. Everything runs in containers; only Docker Compose v2 is required.
 #
-#   docker compose up --build -d --wait      start S3, Kafka, Flink, both jobs and the bounded fixture
+#   docker compose up --build -d --wait      start S3, Kafka, Flink, both jobs and live traffic
+#   docker compose run --rm fixture          play the one-minute fixture and write its ledger
 #   docker compose run --rm verify           wait for the fixture outputs and check them (non-zero on mismatch)
 #   docker compose down                      stop; volumes are kept and the next `up` resumes both jobs
 #   docker compose down -v                   clean-demo reset: drop Kafka, Flink state and Terraform state
@@ -182,7 +183,8 @@ services:
     build:
       context: .
       target: generator
-    restart: unless-stopped
+    # Retry a failed generator, but don't start it alone when Docker itself restarts.
+    restart: "on-failure:3"
     environment:
       <<: [*kafka-env, *s3-env]
       MODE: ${MODE:-live}
@@ -283,6 +285,9 @@ services:
     environment:
       <<: *s3-env
       WATCH_INTERVAL_SECONDS: "15"
+    depends_on:
+      terraform:
+        condition: service_completed_successfully
 
   admin:
     profiles: [tools]

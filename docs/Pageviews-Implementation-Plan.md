@@ -2,6 +2,8 @@
 
 **Implementation plan · LocalStack laptop demo and AWS deployment · 12 December 2026**
 
+> This is a planning document. The [README](../README.md) describes the running demo, its defaults and the tested commands.
+
 Build **three independently deployable Java applications** around a single Kafka topic. The generator creates controlled traffic. Two Flink jobs consume it independently. One archives the original pageviews and the other publishes the minute counts. Use **DuckDB as an optional reader** for the demo and automated checks. Operational monitoring works even when DuckDB is stopped.
 
 [Architecture](#1-two-deployments) · [Application contracts](#3-the-three-applications) · [Timing and recovery](#4-five-second-cutoff-duplicates-and-recovery) · [Local launch](#laptop-launch-contract) · [AWS workflow](#aws-launch-and-cleanup) · [Implementation order](#8-implementation-order-and-acceptance-tests)
@@ -107,7 +109,7 @@ Consume the original value bytes and Kafka headers in group `raw-v1`. Partition 
 Consume group `agg-v1`. Parse the value, validate the fields and convert epoch seconds to milliseconds. Accept the postcode recorded on each visit. The users-stream reference describes an identifier relationship. A customer profile join would become useful for an enrichment request such as customer tier at visit time.
 
 - Reject malformed or implausibly future-dated values from counting and increment the relevant metric. Compare the event timestamp with broker intake time using a configurable future-skew guard.
-- Use a one-minute UTC interval `[start, end)`. At parallelism one, key by minute start and maintain a small `MapState<postcode, long>` of incremental counts. This lets one timer output all postcodes for the minute in a single file. Sort the rows by postcode for deterministic replay. Omit empty minutes.
+- Key visits by UTC minute start and keep one counter per postcode in a one-minute tumbling window `[start, end)`. Sort by postcode when it closes and publish one file per populated minute.
 - Send each row with precisely the three requested fields. For example, `{"postcode":"SW19","window_start":"2026-12-12T10:04:00Z","pageviews":2}`.
 
 ## 4. Five-second cutoff, duplicates and recovery
@@ -135,7 +137,7 @@ flowchart TD
 
 The two paths describe independent implementations of a shared rule. Each job reads the topic directly and owns its state.
 
-1. Read the full Kafka record, including timestamp type, append time, partition, offset and headers. Verify `LogAppendTime` in both deployments during topic setup. Generate source watermarks from broker progress on the single partition, including progress records. An event-time timer at `minuteEnd + GRACE_SECONDS` closes the minute. Check the cutoff explicitly on each visit even if the next periodic watermark has yet to fire. Keep admission and time progress in partition order. Detect a broker clock regression and prevent reopening a closed bucket.
+1. Read Kafka's `LogAppendTime` and generate watermarks from all records on the single partition, including progress records. Check each visit's append time against its cutoff before windowing. Assign the payload timestamp to admitted visits and subtract the grace period from the broker watermark once. Keep closed windows closed if the broker clock moves backwards.
 2. In each job, use `keyBy(event_id)` with checkpointed seen-ID state and an event-time cleanup timer. Start with a **one-hour** horizon measured from first broker append. Suppress duplicates during that interval. A later resend can appear again in raw and normally misses its original live window. Record this bounded guarantee. For a missing or invalid ID, count a contract violation and use topic/partition/offset as the delivery identity. Never collapse legitimate identical pageviews by hashing the JSON.
 3. Trigger one publication per populated minute. Keep the five-second delay in a single setting. Avoid adding another five seconds to the watermark or enabling revised window totals. Discard late data only from the live calculation, with a counter. There is no late-event topic, correction job or additional output tree in the demo.
 4. Enable exactly-once Flink checkpoints, initially every 10 seconds, and use stable operator UIDs. Restore each job's own source offsets, deduplication state, active buckets and timers together. Local intentional stops should use a savepoint and resume from it. Use managed snapshots in AWS. A clean historical replay goes to a fresh run prefix or bucket.
@@ -186,13 +188,14 @@ These are the commands the implementation should expose from a fresh clone. The 
 
 ```bash
 docker compose up --build -d --wait
+docker compose run --rm fixture
 docker compose run --rm verify
 docker compose down
 ```
 
-The first command starts S3 and Kafka, runs Terraform and topic setup, submits both jobs, waits for readiness and starts a **bounded fixture**. Provision Grafana at `http://localhost:3000` and Flink at `http://localhost:8081`. Have `verify` wait for the expected S3 keys with a timeout and return a nonzero exit code on mismatches. A completed fixture should leave its results available. Use an explicit clean-demo reset for disposable volumes and a separate resume command for retained state.
+The first command starts S3 and Kafka, runs Terraform and topic setup, submits both jobs and starts the live generator. The fixture pauses live visits while it runs. Verify its results before shutting down. Grafana runs at `http://localhost:3000` and Flink at `http://localhost:8081`.
 
-Use `docker compose run --rm -e MODE=live -e DUPLICATE_PERCENT=10 generator` for an independent live run after the fixture completes. Provide equivalent one-shot administration commands for saving, stopping and resubmitting each job without restarting its peer.
+Use the administration commands in the README to stop and resume either job independently.
 
 ### AWS launch and cleanup
 
@@ -292,6 +295,5 @@ Use the next suitable UTC minute in the demonstration. The fixed example below i
 
 ## 9. Keep for the interview
 
-- **Scaling.** Increase Kafka partitions, source parallelism and Flink slots together. Keep `user_id` for per-user distribution, repartition by `event_id` for deduplication and by `postcode` for windowing. Replace the single minute map with distributed counters. Address hot postcodes, per-partition watermark progress, idle partitions and the cost of gathering a single output file.
 - **Late corrections.** A future hourly batch could re-read the affected raw intake hours, group by event minute and publish corrected versions. Exact deduplication beyond the one-hour horizon would need retained identity metadata or a longer guarantee. Keep corrections out of the live implementation.
 - **Further simplification.** If the evaluator accepts multiple part files per interval, the standard checkpoint-aware Flink file sink removes the custom object writer. If there is only time for one extra demonstration, prioritise recovery and independent job restarts over a second dashboard technology.

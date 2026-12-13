@@ -2,6 +2,8 @@
 
 **Checkout.com take-home · Architecture decision and implementation plan**
 
+> Early design sketch. The [implemented pipeline](../README.md) uses two jobs, a five-second broker-time cutoff and one sorted file per populated minute. See the README for the current contracts and recovery guarantees.
+
 Choose the **Kafka track**. Run a Java 17 sample producer, one Kafka broker and one Apache Flink job with Docker Compose. The job writes the original pageviews to `raw/` and one count per postcode per UTC minute to `aggregates/`. Use DuckDB to verify the files. The streaming application needs no external database.
 
 At the stated ceiling of 100,000 visits per day, average traffic is about 1.16 events per second. Start with one Kafka partition and Flink parallelism of one. The design choices worth demonstrating are how a late visit is counted, when a file becomes readable, and what survives a restart.
@@ -41,7 +43,7 @@ Both sinks use a local volume in the demo and S3 prefixes on AWS. Flink checkpoi
 4. **Publish one live total.** Keep Flink's `allowedLateness` at zero and collect `sideOutputLateData`. When a window has closed, increment the late-event counter and keep the original visit available in `raw/`. Positive allowed lateness can cause Flink to emit revised totals. Appending both 7 and 8 for the same key would let a downstream sum incorrectly report 15.
 5. **Commit readable files.** Enable exactly-once checkpoints and explicitly roll both row-format file sinks on checkpoint. Start with a 10-second checkpoint interval locally. With timestamps tracking wall time, steady traffic and healthy checkpoints, a minute's file should typically appear around **10–20 seconds after minute-end**, plus processing and checkpoint completion time. Short intervals also produce smaller files. Give output and checkpoint data separate persistent locations.
 
-**Quiet periods.** Mark idle inputs when running with multiple partitions so one quiet partition cannot hold back active ones. If the whole source goes quiet, an event-driven watermark can stall. Drive the demo with a later timestamp or end a bounded test source to close the last window under test. A strict wall-clock publication deadline would call for provisional counts and an explicit correction contract.
+**Quiet periods.** If the source goes quiet, an event-driven watermark can stall. The demo sends progress records on the same partition to close the last populated minute.
 
 **Historical completeness.** The live row represents events admitted before closure. If historical reports must include every valid arrival, use DuckDB to recount affected postcode/minute keys from the committed raw archive and publish a versioned replacement dataset. Readers must select the published version for the key. Keep this optional reconciliation separate from the live submission.
 

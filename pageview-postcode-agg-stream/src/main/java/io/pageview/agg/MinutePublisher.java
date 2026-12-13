@@ -82,14 +82,17 @@ public class MinutePublisher extends ProcessFunction<MinuteResult, String> {
         String key = OutputLayout.aggMinuteKey(r.minuteStart);
         Publishers.CreateOutcome outcome = Publishers.createOnce(store, key, render(r), r.postcodes.length);
         switch (outcome) {
-            case CREATED -> published.inc();
+            case CREATED -> {
+                published.inc();
+                rows.inc(r.postcodes.length);
+            }
             case IDENTICAL_EXISTS -> identicalReplays.inc();
             case CONFLICT -> {
                 conflicts.inc();
                 LOG.error("minute object {} already exists with different content; original kept for diagnosis", key);
+                return;
             }
         }
-        rows.inc(r.postcodes.length);
         lastMinute = r.minuteStart;
         lastRows = r.postcodes.length;
         lastDelayMillis = Math.max(0, System.currentTimeMillis() - r.cutoff);

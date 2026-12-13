@@ -11,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -32,6 +34,8 @@ import java.util.TreeMap;
 public final class FixtureVerifier {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final DateTimeFormatter BROKER_TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
+            .withZone(ZoneOffset.UTC);
 
     private final ObjectStore store;
     private final Duration timeout;
@@ -162,7 +166,7 @@ public final class FixtureVerifier {
         for (JsonNode d : m.get("deliveries")) {
             out.printf("  %-3s %-5s %-21s %-13s %-9s %-9s%n", d.get("label").asText(), d.get("postcode").asText(),
                     d.get("event_time").asText(),
-                    Instant.ofEpochMilli(d.get("broker_timestamp_ms").asLong()).toString().substring(11, 23),
+                    BROKER_TIME.format(Instant.ofEpochMilli(d.get("broker_timestamp_ms").asLong())),
                     d.get("designed_outcome").asText(), d.get("observed_outcome").asText());
         }
     }

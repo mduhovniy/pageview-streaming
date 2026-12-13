@@ -11,11 +11,13 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -47,6 +49,7 @@ public final class Generator {
     });
 
     private final AtomicBoolean paused = new AtomicBoolean();
+    private final Set<CompletableFuture<RecordMetadata>> inflight = ConcurrentHashMap.newKeySet();
     private final AtomicLong maxEventMillis = new AtomicLong(Long.MIN_VALUE);
     private final Mode mode;
     private final long seed;
@@ -125,7 +128,6 @@ public final class Generator {
         Duration delay = settings.getSeconds("delay.seconds", 10);
         metrics.requestedRatePerSecMilli.set(Math.round(rate * 1000));
         VisitFactory factory = new VisitFactory(seed);
-        List<CompletableFuture<RecordMetadata>> inflight = Collections.synchronizedList(new ArrayList<>());
 
         long periodMicros = Math.max(1, Math.round(1_000_000.0 / rate));
         phase = "running";
@@ -139,33 +141,44 @@ public final class Generator {
             maxEventMillis.accumulateAndGet(v.timestampSeconds() * 1000L, Math::max);
             if (factory.chance(latePercent)) {
                 metrics.delaysInjected.increment();
-                schedule(v, delay.toMillis(), inflight);
+                schedule(v, delay.toMillis());
             } else {
-                inflight.add(producer.sendVisit(v));
+                track(producer.sendVisit(v));
             }
             if (factory.chance(dupPercent)) {
                 metrics.duplicatesInjected.increment();
-                schedule(v, 200 + (long) (factory.nextDouble() * 1800), inflight);
+                schedule(v, 200 + (long) (factory.nextDouble() * 1800));
             }
         }, 0, periodMicros, TimeUnit.MICROSECONDS);
 
         if (durationSec <= 0) {
             LOG.info("live mode without DURATION_SECONDS: running until stopped");
-            new CompletableFuture<Void>().get();
+            tick.get();
+            return;
         }
         Thread.sleep(durationSec * 1000L);
         tick.cancel(false);
+        // Finish any tick already running before taking a snapshot of outstanding sends.
+        scheduler.submit(() -> {}).get();
         phase = "draining";
-        waitForPending(inflight);
+        waitForPending();
         advancePastCutoff(maxEventMillis.get());
     }
 
-    private void schedule(Visit v, long delayMillis, List<CompletableFuture<RecordMetadata>> inflight) {
+    // Live mode runs indefinitely. Only outstanding sends need to be retained for a bounded run's drain.
+    private void track(CompletableFuture<RecordMetadata> send) {
+        inflight.add(send);
         metrics.pending.incrementAndGet();
-        CompletableFuture<RecordMetadata> f = new CompletableFuture<>();
-        inflight.add(f);
-        scheduler.schedule(() -> {
+        send.whenComplete((md, ex) -> {
+            inflight.remove(send);
             metrics.pending.decrementAndGet();
+        });
+    }
+
+    private void schedule(Visit v, long delayMillis) {
+        CompletableFuture<RecordMetadata> f = new CompletableFuture<>();
+        track(f);
+        scheduler.schedule(() -> {
             producer.sendVisit(v).whenComplete((md, ex) -> {
                 if (ex != null) {
                     f.completeExceptionally(ex);
@@ -176,15 +189,11 @@ public final class Generator {
         }, delayMillis, TimeUnit.MILLISECONDS);
     }
 
-    private void waitForPending(List<CompletableFuture<RecordMetadata>> inflight) throws InterruptedException {
-        List<CompletableFuture<RecordMetadata>> copy;
-        synchronized (inflight) {
-            copy = new ArrayList<>(inflight);
-        }
-        for (CompletableFuture<RecordMetadata> f : copy) {
+    private void waitForPending() throws InterruptedException {
+        for (CompletableFuture<RecordMetadata> f : List.copyOf(inflight)) {
             try {
-                f.get(60, TimeUnit.SECONDS);
-            } catch (Exception e) {
+                f.get();
+            } catch (ExecutionException e) {
                 // Counted by the send callback; keep draining.
             }
         }

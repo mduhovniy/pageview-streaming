@@ -35,6 +35,33 @@ class AggregationPipelineTest {
     }
 
     @Test
+    void firstRecordAfterCutoffCannotEnterOrCreateAWindowEvenWithoutPeriodicWatermarks() throws Exception {
+        long m = t("2026-12-13T06:01:00Z");
+        var input = List.of(
+                visit(0, "EC2", "2026-12-13T06:01:01Z", "2026-12-13T06:01:50Z"),
+                visit(1, "SW19", "2026-12-13T06:01:58Z", "2026-12-13T06:02:04.999Z"),
+                visit(2, "SW19", "2026-12-13T06:01:57Z", "2026-12-13T06:02:05.156Z"),
+                visit(3, "EC2", "2026-12-13T06:01:59Z", "2026-12-13T06:02:05.157Z"),
+                visit(4, "W1", "2026-12-13T06:02:00Z", "2026-12-13T06:02:05.200Z"),
+                visit(5, "W1", "2026-12-13T06:03:59Z", "2026-12-13T06:04:05Z"));
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(1);
+        env.getConfig().setAutoWatermarkInterval(0);
+        PostcodeAggregationJob.build(env.fromData(input, TypeInformation.of(KafkaEnvelope.class)),
+                Settings.of(Map.of()), ObjectStoreSpec.of("memory://" + store));
+        env.execute("cutoff-burst");
+
+        var objects = InMemoryObjectStore.named(store);
+        String first = "agg/year=2026/day=12-13/hour=06/minute-01.ndjson";
+        String second = "agg/year=2026/day=12-13/hour=06/minute-02.ndjson";
+        assertThat(objects.list("agg/")).containsExactly(first, second);
+        assertThat(objects.get(first).orElseThrow().body()).isEqualTo(MinutePublisher.render(
+                new MinuteResult(m, m + 65_000, new String[]{"EC2", "SW19"}, new long[]{1, 1})));
+        assertThat(objects.get(second).orElseThrow().body()).isEqualTo(MinutePublisher.render(
+                new MinuteResult(m + 60_000, m + 125_000, new String[]{"W1"}, new long[]{1})));
+    }
+
+    @Test
     void interviewFixtureProducesOneMinuteObjectWithTwoRows() throws Exception {
         String a = UUID.randomUUID().toString();
         String ab = json(9_000_001, "SW19", t("2026-12-12T10:04:42Z") / 1000);

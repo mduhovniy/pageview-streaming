@@ -1,6 +1,7 @@
 package io.pageview.generator;
 
 import io.pageview.common.PageviewContract;
+import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.Producer;
 import org.apache.kafka.clients.producer.ProducerConfig;
@@ -68,7 +69,7 @@ public final class PageviewProducer implements AutoCloseable {
     private CompletableFuture<RecordMetadata> send(ProducerRecord<byte[], byte[]> r, boolean business) {
         CompletableFuture<RecordMetadata> f = new CompletableFuture<>();
         long start = System.nanoTime();
-        producer.send(r, (md, ex) -> {
+        Callback done = (md, ex) -> {
             if (ex != null) {
                 metrics.sendFailures.increment();
                 LOG.warn("send failed business={} reason={}", business, ex.getClass().getSimpleName());
@@ -83,7 +84,13 @@ public final class PageviewProducer implements AutoCloseable {
                 metrics.progressSent.increment();
             }
             f.complete(md);
-        });
+        };
+        try {
+            producer.send(r, done);
+        } catch (RuntimeException ex) {
+            // Synchronous failures must also complete delayed sends so the bounded drain can finish.
+            done.onCompletion(null, ex);
+        }
         return f;
     }
 

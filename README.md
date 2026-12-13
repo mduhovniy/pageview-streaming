@@ -15,6 +15,9 @@ The same Terraform root has an `aws` target for the later personal-account deplo
 
 ## Real-time contract
 
+The exercise asks for one-minute counts. Five seconds is the demo's configurable trade-off between
+publishing quickly and waiting for delayed visits.
+
 > A pageview belongs to the UTC minute when the visit occurred. The live count accepts it if Kafka appends it
 > before the end of that minute plus five seconds. Set `GRACE_SECONDS` to change the wait. A visit for 10:04:58
 > arriving at 10:05:04 counts toward 10:04. At 10:05:05 that minute is closed. Later arrivals are counted in a
@@ -58,9 +61,9 @@ flowchart TD
     U -->|No| V{"Aggregate job · valid pageview?"}
     V -->|No| X["invalid metric"]
     V -->|Yes| C{"Broker append before minuteEnd + grace?"}
-    C -->|Yes| A["Count minute and postcode"]
+    C -->|Yes| A["One-minute window with a count per postcode"]
     C -->|No| L["late metric"]
-    A --> F["At the cutoff, publish one minute object"]
+    A --> F["Sort and publish one minute file"]
 ```
 
 ### Modules
@@ -101,8 +104,8 @@ docker compose run --rm verify          # check the fixture outputs; non-zero ex
 docker compose down                     # stop; volumes are kept and the next `up` resumes both jobs
 ```
 
-The generator runs live traffic (`RATE_PER_SEC`, default 1 visit/s) from `up` until `down`. It has no end
-time and restarts if it crashes. For its whole life it also emulates rare delivery problems: 0.05% of visits
+The generator runs live traffic (`RATE_PER_SEC`, default 1 visit/s) from `up` until `down`. Compose retries
+up to three times if it crashes. By default, 0.05% of visits
 are resent with the same `event_id` (`DUPLICATE_PERCENT`), and 0.05% are delayed by 70 s (`LATE_PERCENT`,
 `DELAY_SECONDS`). A 70 s delay always misses the minute's cutoff, so each delayed visit is archived in raw and
 counted as late, not live. At 1 visit/s that is about two duplicates and two late visits per hour.
@@ -221,6 +224,26 @@ docker compose run --rm admin fresh raw         # forget saved state; next submi
 scripts/demo-independent-restart.sh 75 agg      # scripted demo: stop agg under live traffic, show raw keeps going, restore agg
 ```
 
+**One-time upgrade from the original counter**
+
+Skip this section on a fresh checkout or a normal window job restart. The new window cannot read the old
+counter's open buckets. Pause visits while keeping progress records running. Wait until
+`generator_pending_sends`, Kafka consumer lag and `flink_taskmanager_job_task_operator_open_minutes`
+are all zero. Check the last populated minute in S3. Migrating before this point would lose its count.
+
+```bash
+docker compose exec generator curl -fsS -X POST localhost:9400/pause
+# Wait for the checks above before stopping the old job.
+docker compose run --rm --no-deps admin stop agg
+docker compose build admin
+docker compose run --rm --no-deps -e MIGRATE_DRAINED_COUNTER=true admin submit agg
+docker compose exec generator curl -fsS -X POST localhost:9400/resume
+```
+
+The flag allows Flink to skip unmatched state for this submission. Kafka offsets and deduplication
+state restore from the savepoint. Confirm a new checkpoint completes before restarting again. Leave the
+flag unset on future submissions so Flink checks every operator.
+
 **Lifecycle**
 
 | Command | Effect |
@@ -228,37 +251,42 @@ scripts/demo-independent-restart.sh 75 agg      # scripted demo: stop agg under 
 | `docker compose down` then `up -d --wait` | Resume: Kafka log, Flink checkpoints and Terraform state are kept. Both jobs restart from their newest retained checkpoint. |
 | `docker compose down -v` | Clean-demo reset: all volumes are removed. |
 
-Compose stops the Flink containers with `SIGKILL` on purpose: a graceful shutdown of a non-HA session cluster
-deletes the jobs' checkpoints. Recovery from a hard stop is exactly what retained checkpoints are for; the
-writers make any replayed S3 write idempotent. The LocalStack Community image does not persist data, so after
-`down` the S3 contents start empty while the jobs resume.
+Compose uses `SIGKILL` for the Flink containers because graceful shutdown of a non-HA session cluster
+deletes the jobs' checkpoints. Recovery assumes Kafka still has the checkpointed offsets. An abrupt
+laptop shutdown can truncate the single broker's log and cause a replay from the earliest available
+offset. Use `docker compose down` before switching off the laptop. LocalStack Community storage is
+temporary. After a restart, historical S3 files can be missing even when both Flink jobs resume.
 
 **Monitoring**
 
 ```bash
-docker compose --profile watch up -d watch      # DuckDB recount of recent minutes every 15 s, exported to Prometheus
+docker compose --profile watch up -d watch      # DuckDB recount every 15 s, allowing one minute for raw to catch up
 ALERT_PROFILE=demo docker compose up -d grafana # alert thresholds over 1 min and >= 5 deliveries, to see alerts fire quickly
 ```
 
 Alerts (Grafana, provisioned): duplicate and late rate above 5% (at least 50 deliveries in 5 min), three or
 more invalid records or producer send failures, a job not running, checkpoint failures, repeated restarts,
 sustained consumer lag, raw data unpublished for 45 s, a populated minute still pending 30 s after its cutoff,
-and an aggregate publish conflict. Data-freshness alerts stay quiet when nothing is pending, so a finished
+an aggregate publish conflict and on-time visits reaching an already closed minute. Data-freshness alerts stay quiet when nothing is pending, so a finished
 bounded generator is healthy.
+
+The dashboard and alert measure late arrivals against the Kafka append deadline. The job counter
+`late_visits` includes all late rejections, so these queries subtract `late_after_close_before_cutoff`.
+That subset appears separately in **Aggregation outcomes**. Investigate a replay, offset reset or
+backwards broker clock if it rises. The rate covers five minutes and can swing when few deliveries remain.
 
 ## How it works
 
-**Two clocks.** The minute a visit belongs to comes from its payload `timestamp`. Whether it is on time comes
-from the **broker append time** (`LogAppendTime`). Both jobs generate watermarks from broker time on the single
-partition. A visit counts if `brokerTime < minuteEnd + grace`. This is checked on every visit, and an event-time
-timer at that instant publishes the minute. Broker time is stable when a consumer pauses or restores, so a
-stopped and restored job reaches the same decisions. During quiet periods the generator sends a progress
-record (`record_type=progress`, empty value) once per second. It moves stream time forward and is excluded
-from every count and file.
+**Two clocks.** The payload timestamp selects the UTC minute. Kafka's `LogAppendTime` decides whether the
+visit arrived before the deadline, even when Flink reads a backlog after a restart. The generator sends
+a progress record (`record_type=progress`, empty value) every second while quiet. It advances the source
+watermark and is excluded from every count and file. If the producer stops completely, the last minute waits
+for stream time to advance.
 
 **Validation.** Malformed JSON, missing or mistyped fields, and payload times more than
-`FUTURE_SKEW_SECONDS` (60) ahead of the broker are rejected from counting with a reason-coded metric. Raw keeps
-them unchanged. A value containing a line break cannot be framed as one NDJSON line and is skipped and counted.
+`FUTURE_SKEW_SECONDS` (60) ahead of the broker are rejected from counting with a reason-coded metric.
+The generator sends one single-line JSON value per visit. Raw retains even invalid single-line values
+unchanged. It skips values containing a literal line break and increments `raw_multiline_rejected`.
 
 **S3 writes.** Small whole-object PUTs through the AWS SDK. Flink's `FileSink` would produce part files tied to
 checkpoints instead of deterministic keys. A PUT can complete before the next checkpoint, so every write is
@@ -271,8 +299,9 @@ idempotent:
   guarded by `If-Match: <etag>`. When the writer opens an hour whose object already exists, for example after
   a restart without its checkpoint, it seeds its buffer from that object and skips offsets already archived. The
   next snapshot therefore extends the hour and never truncates it.
-- A fresh aggregation job without its state recounts from its committed offsets. If a recount of an existing
-  minute differs, the original object stays and the conflict metric and alert fire.
+- A fresh aggregation job without saved state starts at its committed offsets. Counts for a minute split by
+  that restart can be incomplete. Restore a checkpoint or savepoint for continuity. If a recount of an
+  existing minute differs, the original stays in place and the conflict alert fires.
 
 Both conditional operations were verified against the pinned LocalStack image.
 
@@ -280,29 +309,34 @@ Both conditional operations were verified against the pinned LocalStack image.
 on cancel or crash. Source offsets, dedup state, open minutes, timers and the current raw hour buffer restore
 together.
 
-**Why a keyed process function and not a Flink window.** A one-minute tumbling event-time window can
-express most of this. It needs payload time as the record timestamp and a watermark of broker time minus the
-grace, with late visits sent to a side output. The difference is how lateness is decided:
+### How the minute window closes
 
-- a window compares a visit with the current watermark, which the records before it have set; Flink forwards a
-  record before the watermark it advances;
-- `MinuteCounter` compares each visit's own broker append time with `minuteEnd + grace`.
+Both jobs run at parallelism one on a single Kafka partition. At fewer than 100,000 visits per day,
+the average rate is under 1.16 visits per second.
 
-So the first record that reaches Kafka at or after a cutoff is counted by a window but is late here. Both
-versions were run side by side on the same topic. Over 13 minutes of traffic with many visits delayed to land
-near the cutoff, 11 minutes were byte-identical. In 2 minutes the window counted one extra visit, and in both
-cases Kafka showed it was the first record after the cutoff (for example broker 06:02:05.156 against cutoff
-06:02:05.000). The process function was kept because it applies the brief's rule exactly. It also exposes
-`open_minutes` and `pending_minute_overdue_ms` for the freshness alert.
+1. **Check each visit.** A watermark describes earlier input. For example, a 06:01:57 visit appended at
+   06:02:05.156 can reach an open window before the watermark catches up. `MinuteAdmission` checks
+   `brokerTime < minuteEnd + grace` on each record, including the first one after the cutoff and any
+   others in the same burst. Rejections increment `late_visits` and remain in raw.
+2. **Move to visit time.** The source watermark is the largest broker timestamp seen minus 1 ms.
+   `MinuteAdmission` sets the record timestamp to the visit time and subtracts grace once from each
+   upstream watermark. When broker time reaches 06:02:05.000, the next watermark reaches 06:01:59.999,
+   the last millisecond of the 06:01 window. Heartbeats alone can trigger this. Checkpointing the
+   last forwarded watermark prevents reopening a closed minute after clock regression. Checkpointing
+   pending minute boundaries keeps `open_minutes` and `pending_minute_overdue_ms` accurate on restore.
+3. **Count and publish.** Key by UTC minute start so all postcodes for one file share a single
+   tumbling event-time window. `CountPostcodes` increments one counter per postcode as visits arrive.
+   When the watermark closes the minute, Flink passes the map to `ToMinute` for sorting and emits
+   one result. Empty minutes produce no file. Flink cleans up the window with zero allowed lateness.
 
 ## Testing
 
 | Level | What | How |
 |---|---|---|
-| Unit | parser, key layout, idempotent writers on memory and file stores, dedup horizon, cutoff at +4.999 s and +5.000 s, one sorted object per minute, closed minute never reopened, raw snapshot refresh, hour rollover, a PUT before checkpoint never regressing the visible object after restore, fixture plan and ledger | run in the Docker build, or `mvn test` |
-| Pipeline | the interview fixture through the full aggregation graph | `AggregationPipelineTest` |
-| Integration | real Kafka (Testcontainers) + Flink MiniCluster, fixture end to end for both jobs | `docker compose run --rm it` or `mvn verify -Pit` |
-| End to end | Compose stack, real LocalStack S3, DuckDB verifier | `docker compose up --build -d --wait && docker compose run --rm verify` |
+| Unit | Parser, cutoff at +4.999 s and +5.000 s, overdue gauge on restore, deduplication without a watermark, deterministic files and replay | Docker build or `mvn test` |
+| Pipeline | Interview fixture and a burst of late visits with periodic watermarks disabled | `AggregationPipelineTest` |
+| Integration | Kafka Testcontainers and Flink MiniCluster for both jobs. Restore an open window with a new grace period and close it with only a heartbeat | `docker compose run --rm it` or `mvn verify -Pit` |
+| End to end | LocalStack S3 and DuckDB verification | `docker compose up --build -d --wait && docker compose run --rm fixture && docker compose run --rm verify` |
 | Recovery | stop one job with a savepoint under live traffic, peer keeps its job id, restored job publishes the paused minutes | `scripts/demo-independent-restart.sh` |
 
 CI (`.github/workflows/ci.yml`) runs the Java and integration tests, Terraform fmt/validate, the image build
@@ -335,6 +369,6 @@ Tested on macOS (Apple silicon) with Docker Engine 29.10 and Compose 5.8, 10 CPU
 
 ## Design notes
 
-See [`docs/Checkout-Pageviews-Implementation-Plan.md`](docs/Checkout-Pageviews-Implementation-Plan.md) for the
-full plan and [`docs/checkout-pageviews-architecture.md`](docs/checkout-pageviews-architecture.md) for the
+See [`docs/Pageviews-Implementation-Plan.md`](docs/Pageviews-Implementation-Plan.md) for the
+full plan and [`docs/pageviews-architecture.md`](docs/pageviews-architecture.md) for the
 earlier architecture decision.

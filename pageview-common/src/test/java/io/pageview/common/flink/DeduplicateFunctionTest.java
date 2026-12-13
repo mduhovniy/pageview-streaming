@@ -45,6 +45,20 @@ class DeduplicateFunctionTest {
     }
 
     @Test
+    void firstResendAtExpiryStartsANewHorizonBeforeTheOldTimerFires() throws Exception {
+        try (var h = harness()) {
+            String id = UUID.randomUUID().toString();
+            h.processElement(visit(0, id, "{}", 0), 0);
+            h.processElement(visit(1, id, "{}", 3_599_999), 3_599_999);
+            h.processElement(visit(2, id, "{}", 3_600_000), 3_600_000);
+            h.processWatermark(3_600_000);
+            h.processElement(visit(3, id, "{}", 3_600_001), 3_600_001);
+            h.processElement(visit(4, id, "{}", 7_200_001), 7_200_001);
+            assertThat(h.extractOutputValues()).extracting(e -> e.offset).containsExactly(0L, 2L, 4L);
+        }
+    }
+
+    @Test
     void missingIdFallsBackToDeliveryIdentity() throws Exception {
         try (var h = harness()) {
             h.processElement(visit(5, null, "{}", 0), 0);

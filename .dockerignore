@@ -5,6 +5,7 @@
 **/.DS_Store
 **/.terraform
 *.pdf
+*.md
 pageview-pipeline-conversation.html
 docs
 out

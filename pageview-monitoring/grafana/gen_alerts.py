@@ -1,19 +1,27 @@
 import sys
+from delivery_metrics import AGG, OP, by_job, delivery_rate, missed_cutoff
+
 OUT = sys.argv[1]
 # usage: gen_alerts.py <out-dir> <window> <min-deliveries> <label>
 RAW = 'job_name="pageview_raw_stream"'
-AGG = 'job_name="pageview_postcode_agg_stream"'
-OP = "flink_taskmanager_job_task_operator_"
 W = sys.argv[2]
 MIN = sys.argv[3]
 PROFILE = sys.argv[4]
+
+def above_five_percent(numerator):
+    total = by_job("business_deliveries", W)
+    return f'({delivery_rate(numerator, W)} > 0.05) and ({total} >= {MIN})'
+
 rules = [
   ("pv-duplicate-rate", "Duplicate rate above 5%", "warning",
-   f'(increase({OP}duplicates{{{AGG}}}[{W}]) / clamp_min(increase({OP}business_deliveries{{{AGG}}}[{W}]), 1) > 0.05) and (increase({OP}business_deliveries{{{AGG}}}[{W}]) >= {MIN})',
+   above_five_percent(by_job("duplicates", W)),
    "0s", "More than 5% of business deliveries to the aggregation job repeated an event_id."),
   ("pv-late-rate", "Late rate above 5%", "warning",
-   f'(increase({OP}late_visits{{{AGG}}}[{W}]) / clamp_min(increase({OP}business_deliveries{{{AGG}}}[{W}]), 1) > 0.05) and (increase({OP}business_deliveries{{{AGG}}}[{W}]) >= {MIN})',
+   above_five_percent(missed_cutoff(W)),
    "0s", "More than 5% of business deliveries missed minuteEnd + grace. Consider a longer GRACE_SECONDS."),
+  ("pv-closed-on-time", "On-time visits reached a closed minute", "warning",
+   f'{by_job("late_after_close_before_cutoff", W)} > 0', "0s",
+   "Check for a Kafka offset reset, replay or backwards broker clock before changing the grace period."),
   ("pv-invalid", "Invalid records", "warning",
    f'increase({OP}invalid_records{{{AGG}}}[{W}]) >= 3', "0s", "At least three values failed validation."),
   ("pv-send-failures", "Producer send failures", "warning",

@@ -92,7 +92,8 @@ public final class Watcher {
         Path tmp = Files.createTempDirectory("watch");
         Map<String, Path> rawFiles = new LinkedHashMap<>();
         try (DuckChecks duck = new DuckChecks()) {
-            for (int i = lookbackMinutes; i >= 1; i--) {
+            // The aggregate can arrive before the next 15 s raw refresh. Allow one full minute to settle.
+            for (int i = lookbackMinutes + 1; i >= 2; i--) {
                 long minute = OutputLayout.minuteStart(now) - i * OutputLayout.MINUTE_MS;
                 String aggKey = OutputLayout.aggMinuteKey(minute);
                 byte[] agg = closedMinuteCache.get(aggKey);
@@ -127,6 +128,14 @@ public final class Watcher {
                 lastRows.set(duck.aggRowCount(aggPath));
                 lastGap.set(gap);
             }
+        } finally {
+            // Each round downloads fresh snapshots into its own flat directory, also on a failed query.
+            try (var files = Files.newDirectoryStream(tmp)) {
+                for (Path file : files) {
+                    Files.deleteIfExists(file);
+                }
+            }
+            Files.deleteIfExists(tmp);
         }
         lastRunSeconds.set(Instant.now().getEpochSecond());
     }

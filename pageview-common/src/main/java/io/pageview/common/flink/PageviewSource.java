@@ -16,8 +16,8 @@ import java.util.Properties;
  * Builds the Kafka source used by both jobs.
  *
  * <p>Stream time is <b>broker append time</b>, not the payload timestamp. On a single partition with
- * LogAppendTime that clock only moves forward, so the watermark is simply the latest append seen (including
- * progress records). Deadlines therefore stay stable across consumer pauses and checkpoint restores.
+ * LogAppendTime the source watermark is the largest append timestamp seen minus one millisecond, including
+ * progress records. Deadlines therefore stay stable across consumer pauses and checkpoint restores.
  */
 public final class PageviewSource {
 

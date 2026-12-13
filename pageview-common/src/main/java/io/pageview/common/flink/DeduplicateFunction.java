@@ -46,13 +46,18 @@ public class DeduplicateFunction extends KeyedProcessFunction<String, KafkaEnvel
         if (!e.eventIdValid) {
             contractViolations.inc();
         }
-        if (firstSeen.value() != null) {
-            duplicates.inc();
-            return;
+        Long first = firstSeen.value();
+        if (first != null) {
+            long expiry = first + horizonMillis;
+            // The next watermark may still be behind this record, particularly during replay.
+            if (e.brokerTimestamp < expiry) {
+                duplicates.inc();
+                return;
+            }
+            ctx.timerService().deleteEventTimeTimer(expiry);
         }
-        long ts = ctx.timestamp() == null ? e.brokerTimestamp : ctx.timestamp();
-        firstSeen.update(ts);
-        ctx.timerService().registerEventTimeTimer(ts + horizonMillis);
+        firstSeen.update(e.brokerTimestamp);
+        ctx.timerService().registerEventTimeTimer(e.brokerTimestamp + horizonMillis);
         unique.inc();
         out.collect(e);
     }

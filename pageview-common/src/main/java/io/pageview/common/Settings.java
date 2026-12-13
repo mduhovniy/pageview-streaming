@@ -1,18 +1,24 @@
 package io.pageview.common;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.io.IOException;
 import java.io.Serializable;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
 /**
- * Configuration lookup: {@code --key value} arguments first, then the {@code KEY} environment variable,
- * then the default. {@code grace.seconds} maps to {@code GRACE_SECONDS}.
+ * Configuration lookup: {@code --key value} arguments first, then the {@code KEY} environment variable, then the
+ * Managed Flink runtime properties of group {@value #PROPERTY_GROUP}, then the default. {@code grace.seconds} maps
+ * to {@code GRACE_SECONDS} and to the runtime property {@code grace.seconds} or {@code GRACE_SECONDS}.
  */
 public final class Settings implements Serializable {
-
-    private static final long serialVersionUID = 1L;
 
     private final Map<String, String> values;
 
@@ -20,8 +26,19 @@ public final class Settings implements Serializable {
         this.values = values;
     }
 
+    /** Runtime property group read on Managed Flink. Other groups are ignored. */
+    public static final String PROPERTY_GROUP = "pageview";
+
+    /** Where Managed Flink places runtime properties; the AWS runtime library reads the same file. */
+    public static final Path MANAGED_FLINK_PROPERTIES = Path.of("/etc/flink/application_properties.json");
+
     public static Settings from(String[] args, Map<String, String> env) {
+        return from(args, env, Map.of());
+    }
+
+    public static Settings from(String[] args, Map<String, String> env, Map<String, String> runtimeProperties) {
         Map<String, String> merged = new HashMap<>();
+        runtimeProperties.forEach((k, v) -> merged.put(normalise(k), v));
         env.forEach((k, v) -> merged.put(normalise(k), v));
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
@@ -47,7 +64,31 @@ public final class Settings implements Serializable {
     }
 
     public static Settings fromEnvironment(String[] args) {
-        return from(args, System.getenv());
+        return from(args, System.getenv(), runtimeProperties(MANAGED_FLINK_PROPERTIES));
+    }
+
+    /**
+     * Reads group {@value #PROPERTY_GROUP} from a Managed Flink properties file
+     * ({@code [{"PropertyGroupId": "...", "PropertyMap": {...}}]}). A missing file yields no properties.
+     */
+    public static Map<String, String> runtimeProperties(Path file) {
+        if (!Files.isRegularFile(file)) {
+            return Map.of();
+        }
+        try {
+            JsonNode root = new ObjectMapper().readTree(file.toFile());
+            Map<String, String> out = new HashMap<>();
+            if (root != null && root.isArray()) {
+                for (JsonNode group : root) {
+                    if (PROPERTY_GROUP.equals(group.path("PropertyGroupId").asText())) {
+                        group.path("PropertyMap").properties().forEach(e -> out.put(e.getKey(), e.getValue().asText()));
+                    }
+                }
+            }
+            return out;
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot read runtime properties " + file, e);
+        }
     }
 
     private static String normalise(String key) {

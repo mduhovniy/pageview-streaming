@@ -1,7 +1,7 @@
 {
   "uid": "pv-generator",
   "title": "Generator",
-  "description": "What the generator intended and what Kafka acknowledged.",
+  "description": "What the generator job was asked to produce and what it produced.",
   "tags": [
     "pageview-streaming"
   ],
@@ -17,7 +17,7 @@
   "panels": [
     {
       "type": "row",
-      "title": "Intended",
+      "title": "Requested",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -30,7 +30,7 @@
     },
     {
       "type": "stat",
-      "title": "Requested rate",
+      "title": "Generator job uptime",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -44,17 +44,20 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps",
+          "unit": "s",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "text",
+                "color": "red",
                 "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
               }
             ]
-          },
-          "decimals": 2
+          }
         },
         "overrides": []
       },
@@ -66,7 +69,7 @@
           "fields": "",
           "values": false
         },
-        "colorMode": "value",
+        "colorMode": "background",
         "graphMode": "none",
         "textMode": "value",
         "justifyMode": "center"
@@ -77,7 +80,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_requested_rate",
+          "expr": "flink_jobmanager_job_uptime{job_name=\"pageview_generator\"} / 1000 or on() vector(0)",
           "refId": "A",
           "instant": true
         }
@@ -86,7 +89,7 @@
     },
     {
       "type": "stat",
-      "title": "Unique visits created",
+      "title": "Requested visits per second",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -132,7 +135,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_visits_unique_total",
+          "expr": "flink_taskmanager_job_task_operator_generator_requested_tps{job_name=\"pageview_generator\"}",
           "refId": "A",
           "instant": true
         }
@@ -141,8 +144,8 @@
     },
     {
       "type": "stat",
-      "title": "Duplicates injected",
-      "description": "Intentional resends: same event_id, identical bytes.",
+      "title": "Late percent",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -155,7 +158,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "percent",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -164,7 +167,8 @@
                 "value": null
               }
             ]
-          }
+          },
+          "decimals": 3
         },
         "overrides": []
       },
@@ -187,7 +191,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_duplicates_injected_total",
+          "expr": "flink_taskmanager_job_task_operator_generator_late_percent_milli{job_name=\"pageview_generator\"} / 1000",
           "refId": "A",
           "instant": true
         }
@@ -196,8 +200,8 @@
     },
     {
       "type": "stat",
-      "title": "Delays injected",
-      "description": "Visits sent later than their event time on purpose.",
+      "title": "Late delay",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -210,7 +214,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "m",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -242,7 +246,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_delays_injected_total",
+          "expr": "flink_taskmanager_job_task_operator_generator_late_delay_minutes{job_name=\"pageview_generator\"}",
           "refId": "A",
           "instant": true
         }
@@ -251,7 +255,7 @@
     },
     {
       "type": "stat",
-      "title": "Paused",
+      "title": "Duplicate percent",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -259,6 +263,62 @@
       },
       "gridPos": {
         "x": 16,
+        "y": 1,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 3
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "flink_taskmanager_job_task_operator_generator_duplicate_percent_milli{job_name=\"pageview_generator\"} / 1000",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "id": 6
+    },
+    {
+      "type": "stat",
+      "title": "Generator restarts",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 20,
         "y": 1,
         "w": 4,
         "h": 4
@@ -301,62 +361,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_paused",
-          "refId": "A",
-          "instant": true
-        }
-      ],
-      "id": 6
-    },
-    {
-      "type": "stat",
-      "title": "Bounded run completed",
-      "description": "1 after a bounded run finished. A finished generator is healthy.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 20,
-        "y": 1,
-        "w": 4,
-        "h": 4
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "text",
-                "value": null
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "center"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "generator_completed",
+          "expr": "flink_jobmanager_job_numRestarts{job_name=\"pageview_generator\"}",
           "refId": "A",
           "instant": true
         }
@@ -365,7 +370,7 @@
     },
     {
       "type": "row",
-      "title": "Observed",
+      "title": "Produced",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -378,8 +383,8 @@
     },
     {
       "type": "stat",
-      "title": "Sends acknowledged",
-      "description": "Business records acknowledged by Kafka, duplicates included.",
+      "title": "Visits created",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -424,7 +429,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_sends_acked_total",
+          "expr": "flink_taskmanager_job_task_operator_generator_visits{job_name=\"pageview_generator\"}",
           "refId": "A",
           "instant": true
         }
@@ -433,8 +438,8 @@
     },
     {
       "type": "stat",
-      "title": "Send failures",
-      "description": "",
+      "title": "Duplicates injected",
+      "description": "Intentional resends: same event_id, identical bytes, same timestamp.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -452,12 +457,8 @@
             "mode": "absolute",
             "steps": [
               {
-                "color": "green",
+                "color": "text",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
               }
             ]
           }
@@ -483,7 +484,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_send_failures_total",
+          "expr": "flink_taskmanager_job_task_operator_generator_duplicates_injected{job_name=\"pageview_generator\"}",
           "refId": "A",
           "instant": true
         }
@@ -492,8 +493,8 @@
     },
     {
       "type": "stat",
-      "title": "Progress records",
-      "description": "",
+      "title": "Delays scheduled",
+      "description": "Visits held in checkpointed state for the configured whole minutes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -538,7 +539,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_progress_acked_total",
+          "expr": "flink_taskmanager_job_task_operator_generator_delays_scheduled{job_name=\"pageview_generator\"}",
           "refId": "A",
           "instant": true
         }
@@ -547,8 +548,8 @@
     },
     {
       "type": "stat",
-      "title": "Pending sends",
-      "description": "Scheduled (delayed) or in-flight business sends.",
+      "title": "Delayed visits pending",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -593,7 +594,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_pending_sends",
+          "expr": "flink_taskmanager_job_task_operator_generator_pending_delayed{job_name=\"pageview_generator\"}",
           "refId": "A",
           "instant": true
         }
@@ -602,8 +603,8 @@
     },
     {
       "type": "stat",
-      "title": "Last broker ack",
-      "description": "Seconds since Kafka last acknowledged any record (heartbeat included).",
+      "title": "Progress records",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -616,7 +617,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -625,8 +626,7 @@
                 "value": null
               }
             ]
-          },
-          "decimals": 1
+          }
         },
         "overrides": []
       },
@@ -649,7 +649,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - generator_last_ack_broker_timestamp_seconds",
+          "expr": "flink_taskmanager_job_task_operator_generator_progress_records{job_name=\"pageview_generator\"}",
           "refId": "A",
           "instant": true
         }
@@ -658,7 +658,7 @@
     },
     {
       "type": "stat",
-      "title": "Ack latency p99",
+      "title": "Sink errors",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -672,17 +672,20 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
               {
-                "color": "text",
+                "color": "green",
                 "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
               }
             ]
-          },
-          "decimals": 3
+          }
         },
         "overrides": []
       },
@@ -705,7 +708,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_ack_latency_seconds{quantile=\"0.99\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_numRecordsSendErrors{job_name=\"pageview_generator\"}) or sum(flink_taskmanager_job_task_operator_numRecordsOutErrors{job_name=\"pageview_generator\"}) or on() vector(0)",
           "refId": "A",
           "instant": true
         }
@@ -714,7 +717,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Send rate",
+      "title": "Produced per second",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -751,8 +754,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(generator_sends_acked_total[1m])",
-          "legendFormat": "acknowledged/s",
+          "expr": "rate(flink_taskmanager_job_task_operator_generator_business_records{job_name=\"pageview_generator\"}[1m])",
+          "legendFormat": "business records/s",
           "refId": "A"
         },
         {
@@ -760,8 +763,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(generator_duplicates_injected_total[1m])",
-          "legendFormat": "duplicates injected/s",
+          "expr": "rate(flink_taskmanager_job_task_operator_generator_duplicates_injected{job_name=\"pageview_generator\"}[1m])",
+          "legendFormat": "duplicates/s",
           "refId": "B"
         },
         {
@@ -769,8 +772,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(generator_delays_injected_total[1m])",
-          "legendFormat": "delays injected/s",
+          "expr": "rate(flink_taskmanager_job_task_operator_generator_delayed_released{job_name=\"pageview_generator\"}[1m])",
+          "legendFormat": "delayed released/s",
           "refId": "C"
         },
         {
@@ -778,8 +781,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(generator_send_failures_total[1m])",
-          "legendFormat": "failures/s",
+          "expr": "rate(flink_taskmanager_job_task_operator_generator_progress_records{job_name=\"pageview_generator\"}[1m])",
+          "legendFormat": "progress/s",
           "refId": "D"
         }
       ],
@@ -787,7 +790,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Acknowledgement latency",
+      "title": "Checkpoint duration",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -801,7 +804,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "ms",
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 8
@@ -824,18 +827,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "generator_ack_latency_seconds{quantile=\"0.5\"}",
-          "legendFormat": "p50",
+          "expr": "flink_jobmanager_job_lastCheckpointDuration{job_name=\"pageview_generator\"}",
+          "legendFormat": "generator",
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "generator_ack_latency_seconds{quantile=\"0.99\"}",
-          "legendFormat": "p99",
-          "refId": "B"
         }
       ],
       "id": 16

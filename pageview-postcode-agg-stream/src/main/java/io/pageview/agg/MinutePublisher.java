@@ -9,6 +9,7 @@ import io.pageview.common.store.Publishers;
 import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.metrics.Counter;
 import org.apache.flink.metrics.Gauge;
+import io.pageview.common.traffic.PostcodeCatalogue;
 import org.apache.flink.streaming.api.functions.ProcessFunction;
 import org.apache.flink.util.Collector;
 import org.slf4j.Logger;
@@ -16,6 +17,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Writes one create-only object per populated minute: {@code agg/year=YYYY/day=MM-DD/hour=HH/minute-MM.ndjson}.
@@ -23,7 +26,6 @@ import java.io.IOException;
  */
 public class MinutePublisher extends ProcessFunction<MinuteResult, String> {
 
-    private static final long serialVersionUID = 1L;
     private static final Logger LOG = LoggerFactory.getLogger(MinutePublisher.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -37,6 +39,7 @@ public class MinutePublisher extends ProcessFunction<MinuteResult, String> {
     private transient volatile long lastMinute;
     private transient volatile long lastDelayMillis;
     private transient volatile long lastRows;
+    private transient Map<String, Counter> byDistrict;
 
     public MinutePublisher(ObjectStoreSpec spec) {
         this.spec = spec;
@@ -53,6 +56,27 @@ public class MinutePublisher extends ProcessFunction<MinuteResult, String> {
         g.gauge("last_published_minute_seconds", (Gauge<Long>) () -> lastMinute / 1000L);
         g.gauge("last_publication_delay_ms", (Gauge<Long>) () -> lastDelayMillis);
         g.gauge("last_minute_rows", (Gauge<Long>) () -> lastRows);
+        byDistrict = new HashMap<>();
+        // Register every label at zero, so a rate over any dashboard range also sees each district's first visits.
+        for (String d : PostcodeCatalogue.standard().districts()) {
+            byDistrict.put(d, g.addGroup("postcode", d).counter("pageviews"));
+        }
+        byDistrict.put(OTHER_DISTRICT, g.addGroup("postcode", OTHER_DISTRICT).counter("pageviews"));
+    }
+
+    /** Catalogue district for the metric label, or {@code other}. Arbitrary payload text never becomes a label. */
+    static String districtLabel(String postcode) {
+        return PostcodeCatalogue.standard().district(postcode).orElse(OTHER_DISTRICT);
+    }
+
+    static final String OTHER_DISTRICT = "other";
+
+    /** Counts published live pageviews per district, once per minute object that this job created. */
+    private void countByDistrict(MinuteResult r) {
+        for (int i = 0; i < r.postcodes.length; i++) {
+            String label = districtLabel(r.postcodes[i]);
+            byDistrict.get(label).inc(r.counts[i]);
+        }
     }
 
     /** Canonical bytes: one JSON row per postcode, ascending by postcode, LF-terminated. */
@@ -85,6 +109,7 @@ public class MinutePublisher extends ProcessFunction<MinuteResult, String> {
             case CREATED -> {
                 published.inc();
                 rows.inc(r.postcodes.length);
+                countByDistrict(r);
             }
             case IDENTICAL_EXISTS -> identicalReplays.inc();
             case CONFLICT -> {

@@ -1,11 +1,13 @@
 # Build output
 target/
 __pycache__/
+.ruff_cache/
 *.class
 dependency-reduced-pom.xml
 
 # IDEs and OS
 .idea/
+.serena/
 *.iml
 .vscode/
 .DS_Store
@@ -15,6 +17,7 @@ dependency-reduced-pom.xml
 pageview-pipeline-conversation.html
 
 # Secrets and local overrides
+.aws/
 .env
 .env.*
 !.env.example
@@ -30,3 +33,11 @@ crash.log
 
 # Local demo output
 out/
+
+# Controller package built by Terraform
+infra/foundation/.build/
+*.tfvars
+*.tfvars.json
+*.tfplan
+*.tfbackend
+crash.*.log

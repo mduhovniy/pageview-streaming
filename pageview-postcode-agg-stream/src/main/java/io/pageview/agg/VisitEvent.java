@@ -6,22 +6,23 @@ public class VisitEvent {
     public String postcode;
     /** Payload event time, epoch milliseconds. */
     public long eventMillis;
-    /** Broker append time, epoch milliseconds. */
-    public long brokerMillis;
-    public long offset;
+    /** Transport arrival time, epoch milliseconds. */
+    public long arrivalMillis;
+    /** Source position, for logs only. */
+    public String position;
 
     public VisitEvent() {
     }
 
-    public VisitEvent(String postcode, long eventMillis, long brokerMillis, long offset) {
+    public VisitEvent(String postcode, long eventMillis, long arrivalMillis, String position) {
         this.postcode = postcode;
         this.eventMillis = eventMillis;
-        this.brokerMillis = brokerMillis;
-        this.offset = offset;
+        this.arrivalMillis = arrivalMillis;
+        this.position = position;
     }
 
     @Override
     public String toString() {
-        return "VisitEvent{offset=" + offset + ", eventMillis=" + eventMillis + ", brokerMillis=" + brokerMillis + "}";
+        return "VisitEvent{position=" + position + ", eventMillis=" + eventMillis + ", arrivalMillis=" + arrivalMillis + "}";
     }
 }

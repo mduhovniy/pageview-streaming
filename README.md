@@ -23,7 +23,7 @@ Open the [DuckDB dashboard](http://localhost:8082) for totals, the gap and the l
 
 ## What runs where
 
-| Component | Local | AWS Ireland (`eu-west-1`) |
+| Component | Local | AWS EU-1 (`eu-west-1`) |
 | --- | --- | --- |
 | Compute | Three jobs on a three-slot session cluster | Three Managed Flink applications with one processing slot each |
 | Stream | One Kafka partition | One provisioned Kinesis shard |
@@ -37,9 +37,9 @@ Open the [DuckDB dashboard](http://localhost:8082) for totals, the gap and the l
 
 Pull requests and pushes to `main` run tests, build the images, validate Terraform and scan for secrets. Weekly dependency updates are grouped by ecosystem for review. Merged branches are deleted by GitHub.
 
-After [foundation setup](docs/AWS-Foundation.md), a successful `main` build for a merged PR can start the **full AWS stack with immediate teardown**. The release must match the merged files and the approved digest. Direct pushes, open PRs and repeated runs cannot start a deployment. For a timed session use **Actions → Ireland demo**. AWS owns the timer and cleanup.
+After [foundation setup](docs/AWS-Foundation.md), a successful `main` build for a merged PR can start the **full AWS stack with immediate teardown**. The release must match the merged files and the approved digest. Direct pushes, open PRs and repeated runs cannot start a deployment. For a timed session use **Actions → EU-1 demo**. AWS owns the timer and cleanup.
 
-The first foundation plan proposes 39 additions. It has not been applied. Cloud execution stays disabled until access and a release are configured. Budget about **$0.32 per immediate run** at the assumed startup and cleanup times, plus monthly foundation charges. A $90 budget alert can lag behind actual spend.
+**EU-1** is the project label for AWS region `eu-west-1`. The durable foundation is in place. Every changed Git tree, including a dependency update, needs its own verified bundle before a merge can start a demo. Allow about **$0.32 per immediate run** at the [assumed rollout and cleanup times](docs/AWS-Costs.md), plus shared foundation charges. A $90 budget alert can lag behind actual spend.
 
 ## Guides
 
@@ -51,5 +51,5 @@ The first foundation plan proposes 39 additions. It has not been applied. Cloud 
 | Set up protected access and publish a release | [AWS foundation](docs/AWS-Foundation.md) |
 | Run a demo, practise recovery and verify cleanup | [AWS deployment](docs/AWS-Deployment.md) |
 | Review permissions, public exposure and state | [Cloud security](docs/Cloud-Security.md) |
-| Estimate costs and compare alternatives | [Ireland costs and timings](docs/AWS-Costs.md) |
+| Estimate costs and compare alternatives | [EU-1 costs and timings](docs/AWS-Costs.md) |
 | Check delivery status and outstanding rollout tests | [Implementation plan](docs/Pageviews-Implementation-Plan.md) |

@@ -1,8 +1,9 @@
-# Durable, per-account foundation for the Ireland demo. Kept in its own state, never part of a demo destroy plan.
+# Durable, per-account foundation for the EU-1 demo. Kept in its own state, never part of a demo destroy plan.
 # It does not manage the account budget, the existing CloudFormation trial stack or the GitHub OIDC provider;
 # the provider is only looked up.
 
 locals {
+  controller_name = "${var.name_prefix}-controller"
   machine_arn     = "arn:aws:states:${var.region}:${var.expected_account_id}:stateMachine:${var.name_prefix}-run"
   execution_arn   = "arn:aws:states:${var.region}:${var.expected_account_id}:execution:${var.name_prefix}-run:*"
   account         = var.expected_account_id

@@ -1,6 +1,6 @@
-# Prepare the Ireland foundation
+# Prepare the EU-1 foundation
 
-Use this runbook once per account, then follow [AWS deployment](AWS-Deployment.md) for individual demos. The foundation is durable. The first account-specific plan on 13 December 2026 proposed **39 additions, zero changes and zero deletions**. No apply was performed. Treat this as a review baseline. Rebuild the plan before any approved apply.
+Set up the durable foundation once per account. The first apply on 13 December 2026 created **39 resources** with no updates or deletes, then migrated the encrypted state to S3. For an existing deployment, use the remote backend from the start. Follow [AWS deployment](AWS-Deployment.md) for each run.
 
 | Planned group | Terraform entries | What stays after a demo |
 | --- | ---: | --- |
@@ -13,10 +13,14 @@ Without a recipient the count drops by one. No Flink application, data stream, p
 
 ## Prepare a private planning session
 
+Use Python 3.13 with pip to stage the controller before Terraform reads it. The hash-locked [SDK dependencies](../infra/foundation/controller/requirements.txt) include the Flink `ListSnapshots` paginator. An older runtime SDK failed that check after a successful destroy. The build verifies pagination locally. Use [the Lambda packaging guidance](https://docs.aws.amazon.com/lambda/latest/dg/python-package.html) when refreshing the dependency set. Keep `.build` out of Git and prepare it from the reviewed revision in a clean directory.
+
+For an existing foundation, preserve the current approved digest, credit expiry, alert recipient and account inputs. After extracting the reviewed source as shown below, prepare the package, skip the local backend override and initialize the [remote state](#apply-only-after-the-owner-approves-the-exact-plan) with `-reconfigure`. Review the complete plan before applying. The role trust condition must match the exact `EU-1 demo` workflow name. A name change takes effect on AWS only after the foundation update.
+
 Use Bash, AWS CLI v2 with [console sign-in](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html), Terraform 1.17.3 and the checked-in provider locks. Use a trusted, reviewed commit. Keep the laptop encrypted. For ongoing work use a temporary delegated administrator or recovery session. A demo dispatch never requires a root sign-in. Close each session after use. Do not create root access keys or send sign-in codes in chat.
 
 1. Confirm the personal account number independently in Billing. Check the Paid plan, current eligible credits, their earliest expiration, the active $90 pre-credit cost budget and the alarm recipient. Billing data can lag. Keep the original $100 allowance even when the balance is larger.
-2. In Ireland check access to Managed Flink and service quotas for three applications, one provisioned Kinesis shard, small ARM CodeBuild, and Lambda. Check for existing foundation resources and state. **Stop if a foundation already exists.** Reconnect to its S3 backend instead of creating a second local state.
+2. In EU-1 check access to Managed Flink and service quotas for three applications, one provisioned Kinesis shard, small ARM CodeBuild, and Lambda. Check for existing foundation resources and state. **Stop if a foundation already exists.** Reconnect to its S3 backend instead of creating a second local state.
 3. Start a fresh shell without inherited AWS keys, endpoint overrides, Terraform variables or provider overrides. Keep private inputs and the working directory outside the repository. Set the expected account before logging in.
 
 ```bash
@@ -59,6 +63,8 @@ export TF_VAR_credits_valid_until TF_VAR_alarm_email
 export TF_VAR_approved_release_digest=""
 git archive HEAD -- infra/foundation | tar -xf - -C "$private/src"
 root="$private/src/infra/foundation"
+python3 -I "$root/controller/prepare.py"
+# Only for the first bootstrap of an empty account
 printf 'terraform {\n  backend "local" {}\n}\n' > "$root/backend_override.tf"
 terraform -chdir="$root" init -lockfile=readonly -input=false
 terraform -chdir="$root" validate
@@ -132,7 +138,7 @@ artifacts=$(terraform -chdir="$root" output -raw artifact_bucket)
 1. Keep `DEMO_MERGE_RELEASE` unset while preparing access. For a new release, build from the reviewed PR revision with the latest `main` changes incorporated. Review, upload and authorize the digest using the procedure above.
 2. Copy the value printed after `DEMO_MERGE_RELEASE=` by `scripts/demo/build-release.sh` into **Settings → Secrets and variables → Actions → Variables** as a **repository variable** with that name. It must be visible to the read-only check before the protected environment is entered. The value is `<Git tree ID>:<bundle SHA-256>`. Both are public identifiers. Keep the role, account, state machine and bucket variables on the protected environment.
 3. After the owner merges, [the workflow](AWS-Deployment.md#automatic-run-after-merge) checks the final tree, including changes from the base branch. This works even if the merge creates a new commit ID. If the content changed, review and authorize a fresh release. A stale variable cannot deploy the previous release. Each new tree needs its own approved release.
-4. Watch **Ireland demo** for the verified cleanup receipt. An environment with required reviewers waits for approval. Removing `DEMO_MERGE_RELEASE` disables future automatic requests. This does not interrupt cleanup or disable manual recovery.
+4. Watch **EU-1 demo** for the verified cleanup receipt. An environment with required reviewers waits for approval. Removing `DEMO_MERGE_RELEASE` disables future automatic requests. This does not interrupt cleanup or disable manual recovery.
 
 ## End the laptop session
 

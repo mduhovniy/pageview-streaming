@@ -24,7 +24,7 @@ data "aws_iam_policy_document" "states" {
   statement {
     sid       = "Controller"
     actions   = ["lambda:InvokeFunction"]
-    resources = [aws_lambda_function.controller.arn]
+    resources = ["arn:aws:lambda:${var.region}:${local.account}:function:${local.controller_name}"]
   }
   statement {
     sid       = "Workers"
@@ -100,7 +100,7 @@ data "aws_iam_policy_document" "dispatch_assume" {
         actor_id            = "12655866"
         ref                 = "refs/heads/main"
         environment         = var.github_environment
-        workflow            = "Ireland demo"
+        workflow            = "EU-1 demo"
       }
       content {
         test     = "StringEquals"
@@ -128,12 +128,12 @@ data "aws_iam_policy_document" "dispatch" {
   statement {
     sid       = "StartRun"
     actions   = ["states:StartExecution"]
-    resources = [aws_sfn_state_machine.run.arn]
+    resources = [local.machine_arn]
   }
   statement {
     sid       = "ReadRunStatus"
     actions   = ["states:DescribeExecution"]
-    resources = ["arn:aws:states:${var.region}:${local.account}:execution:${aws_sfn_state_machine.run.name}:*"]
+    resources = [local.execution_arn]
   }
   statement {
     sid       = "ReadReceipts"

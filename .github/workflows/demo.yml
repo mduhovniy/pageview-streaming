@@ -1,4 +1,4 @@
-name: Ireland demo
+name: EU-1 demo
 
 on:
   workflow_run:
@@ -54,7 +54,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ireland-demo-${{ inputs.operation || 'start' }}
+  group: eu-1-demo-${{ inputs.operation || 'start' }}
   cancel-in-progress: false
 
 jobs:

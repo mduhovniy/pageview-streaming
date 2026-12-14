@@ -29,6 +29,13 @@ provider "aws" {
   }
 }
 
+# The default stage must be created without tags. Its parent API keeps the run tags.
+provider "aws" {
+  alias               = "stage"
+  region              = var.region
+  allowed_account_ids = [var.expected_account_id]
+}
+
 module "storage" {
   source = "../modules/storage"
 

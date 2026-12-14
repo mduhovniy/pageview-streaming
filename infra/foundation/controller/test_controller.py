@@ -295,7 +295,7 @@ class ControllerTest(unittest.TestCase):
         self.assertIn(c.LEASE_KEY, self.s3.objects)
         self.assertEqual(json.loads(self.s3.objects[c.LEASE_KEY][0])["run_id"], a["run_id"])
 
-    def test_only_ireland(self):
+    def test_only_eu_1(self):
         with self.assertRaises(c.Rejected):
             c.Controller(self.s3, self.sched, dict(ENV, DEMO_REGION="eu-west-2"), self.clock, client=self.client)
 

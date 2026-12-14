@@ -286,6 +286,7 @@ resource "aws_apigatewayv2_route" "dashboard" {
 }
 
 resource "aws_apigatewayv2_stage" "dashboard" {
+  provider    = aws.stage
   api_id      = aws_apigatewayv2_api.dashboard.id
   name        = "$default"
   auto_deploy = true
@@ -312,7 +313,7 @@ resource "aws_lambda_permission" "dashboard_api" {
 resource "aws_cloudwatch_metric_alarm" "application_down" {
   for_each            = local.app_names
   alarm_name          = "${local.prefix}-${each.key}-down"
-  alarm_description   = "The ${each.key} application is not running."
+  alarm_description   = "EU-1 ${each.value} reported zero uptime or no sample for two minutes. Check the job and last checkpoint in Managed Flink. After recovery, confirm that checkpoints advance."
   namespace           = "AWS/KinesisAnalytics"
   metric_name         = "runningTime"
   dimensions          = { Application = each.value }
@@ -328,7 +329,7 @@ resource "aws_cloudwatch_metric_alarm" "application_down" {
 
 resource "aws_cloudwatch_metric_alarm" "monitor_errors" {
   alarm_name          = "${local.prefix}-monitor-errors"
-  alarm_description   = "The DuckDB monitor failed. Check the age of the latest snapshot."
+  alarm_description   = "EU-1 ${local.prefix} had monitor errors in two of three minutes. Inspect its monitor Lambda logs and verify that the dashboard timestamp advances."
   namespace           = "AWS/Lambda"
   metric_name         = "Errors"
   dimensions          = { FunctionName = aws_lambda_function.monitor.function_name }
@@ -345,7 +346,7 @@ resource "aws_cloudwatch_metric_alarm" "monitor_errors" {
 
 resource "aws_cloudwatch_metric_alarm" "iterator_age" {
   alarm_name          = "${local.prefix}-stream-iterator-age"
-  alarm_description   = "Consumers are more than two minutes behind the stream."
+  alarm_description   = "EU-1 ${local.stream_name} reached more than two minutes of read lag in each of three minutes. Check the raw and aggregation jobs for restarts or backpressure."
   namespace           = "AWS/Kinesis"
   metric_name         = "GetRecords.IteratorAgeMilliseconds"
   dimensions          = { StreamName = aws_kinesis_stream.pageviews.name }
@@ -361,7 +362,7 @@ resource "aws_cloudwatch_metric_alarm" "iterator_age" {
 
 resource "aws_cloudwatch_metric_alarm" "monitor_silent" {
   alarm_name          = "${local.prefix}-monitor-silent"
-  alarm_description   = "The scheduled monitor has stopped refreshing the snapshot."
+  alarm_description   = "EU-1 ${local.prefix} reported no monitor invocations for three minutes. Check the schedule and Lambda permissions, then confirm a fresh dashboard timestamp."
   namespace           = "AWS/Lambda"
   metric_name         = "Invocations"
   dimensions          = { FunctionName = aws_lambda_function.monitor.function_name }
@@ -377,7 +378,7 @@ resource "aws_cloudwatch_metric_alarm" "monitor_silent" {
 
 resource "aws_cloudwatch_metric_alarm" "minute_overdue" {
   alarm_name          = "${local.prefix}-minute-overdue"
-  alarm_description   = "An admitted event window is still open two minutes after its deadline."
+  alarm_description   = "EU-1 ${local.prefix} had a minute more than two minutes overdue in two consecutive samples. Check generator progress, aggregation checkpoints and S3 writes."
   namespace           = "AWS/KinesisAnalytics"
   metric_name         = "MinuteOverdueMillis"
   dimensions          = { Application = local.app_names.aggregation }

@@ -64,7 +64,12 @@ public final class LocalSources {
 
     /** Instant queries against Prometheus for the aggregation job's business counters and the consumer lag. */
     public record Prometheus(String baseUrl) implements Sources.CounterSource {
-        static final String AGG = "{job_name=\"pageview_postcode_agg_stream\"}";
+        static final String AGG = selector("aggregation");
+
+        private static String selector(String job) {
+            return "{job_name=\"" + FLINK_JOBS.get(job).replace('-', '_') + "\"}";
+        }
+
         static final String OP = "flink_taskmanager_job_task_operator_";
 
         @Override
@@ -82,7 +87,7 @@ public final class LocalSources {
 
         /** The generator reports zero until it has selected the startup minute. */
         public Long probeMinuteSeconds() throws Exception {
-            return scalar("max(" + OP + "KinesisAnalytics_ProbeMinute{job_name=\"pageview_generator_stream\"} > 0)");
+            return scalar("max(" + OP + "KinesisAnalytics_ProbeMinute" + selector("generator") + " > 0)");
         }
 
         Long scalar(String promql) throws Exception {

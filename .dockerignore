@@ -17,7 +17,6 @@ pageview-pipeline-conversation.html
 docs
 out
 **/__pycache__
-**/.build
 **/*.tfvars
 **/*.tfvars.json
 **/*.tfplan

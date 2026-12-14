@@ -24,7 +24,7 @@ variable "enforce_tls" {
 
 resource "aws_s3_bucket" "data" {
   bucket = var.bucket_name
-  # Disposable demo data. The destroy workflow empties only buckets tagged Disposable=true.
+  # This module owns workload data only. Terraform state is stored elsewhere.
   force_destroy = true
 }
 

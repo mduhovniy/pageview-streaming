@@ -25,7 +25,7 @@ All host ports bind to loopback. Kafka stays on the Compose network. Treat the G
 
 ### Verify the startup minute
 
-On a fresh start the Flink generator reserves one UTC event minute for the same check used in AWS. It sends four distinct visits before the cutoff, repeats the first with the same ID and bytes, then sends a fifth distinct visit two seconds after the cutoff. Progress records advance stream time while it waits. Both consumers suppress the duplicate. The archive keeps all five distinct visits and the live count includes four.
+On a fresh start the Flink generator reserves one UTC event minute for the same startup check used in AWS. It sends four distinct visits before the cutoff, repeats the first with the same ID and bytes, then sends a fifth distinct visit two seconds after the cutoff. Progress records advance stream time while it waits. Both consumers suppress the duplicate. The archive keeps all five distinct visits and the live count includes four.
 
 `docker compose run --rm verify` reads the probe minute from Prometheus. It uses the original `SEED` to reproduce the five payloads and the expected postcode counts. It checks the bytes in the raw arrival hours and the sorted minute file, then recounts the minute independently with DuckDB. A successful check ends with `RESULT: PASS`. The default timeout is 300 seconds.
 
@@ -45,7 +45,7 @@ docker compose -p "$project" down -v
 
 The generator schedules each visit two checkpoint intervals ahead. With ten-second checkpoints, allow about 20 seconds for the first scheduled delivery plus up to 80 seconds for the startup check before regular traffic begins. Heartbeats continue during warm-up. A checkpoint stores each planned timestamp before delivery, so restoring that checkpoint reproduces the same bytes and ID.
 
-The generator job reads `TPS` (whole visits per second, 1 to 50, default 1), `LATE_PERCENT` (default 0.1), `LATE_DELAY_MINUTES` (whole minutes, 1 to 30, default 2), `DUPLICATE_PERCENT` (default 0.1) and `SEED` (default 1). Percentages are 0 to 100 with at most three decimals. Held-back visits wait in checkpointed state and keep their event time. Duplicates repeat the same `event_id` and bytes. Postcodes come from a curated catalogue of 269 districts with a skewed popularity, so there is a clear leader and a long tail. Invalid combinations, for example more than 20,000 visits pending at once, stop the job before it is submitted. `GRACE_SECONDS=5` is the aggregation wait.
+The generator job reads `TPS` (whole visits per second, 1 to 50, default 1), `LATE_PERCENT` (default 0.1), `LATE_DELAY_MINUTES` (whole minutes, 1 to 30, default 2), `DUPLICATE_PERCENT` (default 0.1) and `SEED` (default 1). Percentages are 0 to 100 with at most three decimals. Held-back visits wait in checkpointed state and keep their event time. Duplicates repeat the same `event_id` and bytes. Postcodes come from a curated catalogue of 269 districts with a skewed popularity, so there is a clear leader and a long tail. Invalid combinations, for example over 20,000 expected delayed deliveries including duplicates, stop the job before it is submitted. `GRACE_SECONDS=5` is the aggregation wait.
 
 Traffic settings are read at submission, so stop the generator with a savepoint and resubmit it with new values. Its sequence and pending visits resume from the savepoint.
 
@@ -95,7 +95,7 @@ The current raw object refreshes about every 15 seconds when data changes. A min
 The optional drill uses Bash, `curl` and `jq` on the host. Start with all three jobs running. It reads the Flink and Prometheus APIs on loopback unless `FLINK_REST_URL` or `PROMETHEUS_URL` is set. Use `agg` to pause aggregation or `raw` to pause the archive. Expect raw to keep publishing while aggregation stops with a savepoint. After restore, check that the lag falls, missing populated minutes appear and the peer's job ID stays unchanged.
 
 ```bash
-scripts/demo-independent-restart.sh 75 agg
+scripts/restart-job.sh 75 agg
 ```
 
 For individual operations, choose one command at a time. Use `submit` after `stop`. `cancel` falls back to checkpoints. **`fresh` discards the job's saved state** and can leave a partial minute. Reserve it for intentional resets.
@@ -122,25 +122,12 @@ deletes the jobs' checkpoints. Recovery assumes Kafka still has the checkpointed
 laptop shutdown can truncate the single broker's log and cause a replay from the earliest available
 offset. Shut down Compose before switching off the laptop.
 
-## Testing
+## Run CI locally
 
-| Level | What | How |
-|---|---|---|
-| Unit | Parser, cutoff at +4.999 s and +5.000 s, overdue gauge on restore, deduplication without a watermark, deterministic files and replay | Docker build or `mvn test` |
-| Pipeline | Six scripted deliveries and a burst of late visits with periodic watermarks disabled | `AggregationPipelineTest` |
-| Integration | Kafka Testcontainers and Flink MiniCluster for all three jobs. Restore an open window with a new grace period and close it with only a heartbeat | `docker compose run --rm it` or `mvn verify -Pit` |
-| End to end | LocalStack S3 and DuckDB verification | `docker compose up --build -d --wait && docker compose run --rm verify` |
-| Recovery | stop one job with a savepoint under live traffic, peer keeps its job id, restored job publishes the paused minutes | `scripts/demo-independent-restart.sh` |
+```bash
+docker compose run --rm --no-deps -T it
+```
 
-CI (`.github/workflows/ci.yml`) runs the Java and integration tests, Terraform fmt/validate, the image build
-and a gitleaks secret scan. It uses read-only permissions and actions pinned by commit SHA.
+This builds the Maven modules and runs the unit tests, Kafka Testcontainers and Flink MiniCluster tests on Java 17. It uses the Docker socket and needs no local deployment or AWS account.
 
-## Versions and tested environment
-
-Java 17 · Flink 2.3.1 · flink-connector-kafka 5.1.0-2.3 · Kafka 4.3.2 (KRaft) · AWS SDK 2.60 ·
-Terraform 1.17.3 with hashicorp/aws 6.75 · LocalStack 4.14.0 (last token-free Community image) · DuckDB 2.0.1
-JDBC · Prometheus 3.17 · Grafana 13.1.
-
-Tested on macOS (Apple silicon) with Docker Engine 29.10 and Compose 5.8, 10 CPUs and 8 GB for Docker.
-
-See [monitoring](Monitoring.md) for the DuckDB watcher, alerts and local email design. The [AWS deployment](AWS-Deployment.md) has a separate backend and lifecycle.
+Run `docker compose run --rm verify` against a running stack for the startup check. See [monitoring](Monitoring.md) for SQL and alert examples, or [AWS deployment](AWS-Deployment.md) for the managed stack.

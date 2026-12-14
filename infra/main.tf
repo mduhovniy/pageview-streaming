@@ -1,4 +1,4 @@
-# The Compose root can only address the S3 emulator. Real runs use infra/demo.
+# The Compose root can only address the S3 emulator. AWS uses infra/aws.
 provider "aws" {
   region                      = "eu-west-1"
   access_key                  = "test"

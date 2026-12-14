@@ -17,8 +17,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Live traffic as a single-slot Flink job: a rate-limited {@code DataGeneratorSource} with an effectively unbounded
- * count, a stateful shaper for delays, duplicates and progress, and the selected sink. The job never finishes on
- * its own; the operator or the controller stops it.
+ * count, a stateful shaper for delays, duplicates and progress, and the selected sink. Traffic continues until the generator is stopped.
  *
  * <p>Settings: STREAM_BACKEND and its transport settings (see {@link StreamConfig}), TPS (1), LATE_PERCENT (0.1),
  * LATE_DELAY_MINUTES (2), DUPLICATE_PERCENT (0.1), SEED (1), CHECKPOINT_INTERVAL_SECONDS (10).

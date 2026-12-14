@@ -2,7 +2,7 @@
 
 Start with the [local deployment](Local-Deployment.md). Use live metrics to see what the jobs are doing and DuckDB to check what actually reached S3. A minute file is final once published. Its raw recount can still change as delayed visits arrive.
 
-## What works locally today
+## Local dashboards
 
 `docker compose up --build -d --wait` starts everything below. Every port binds to loopback only.
 
@@ -94,11 +94,9 @@ For regular traffic, a positive difference can include late visits and rejected 
 
 Grafana sends mail only to the local Mailpit inbox. **Action needed** gives the rule, affected job, observation, threshold and next check. For example, a duplicate spike might read “10% duplicates in 5m (limit 5%).” A missing heartbeat gives its duration. **Cleared** means the alert stopped firing. Verify fresh samples and advancing checkpoints since missing data can also clear a rule. Grafana uses query `A` for the measurement and expression `C` for the yes/no decision. Those internal references stay out of the message.
 
-In EU-1 the standard CloudWatch email includes the alarm description, threshold and state change. The failure alarm points to Step Functions, the destroy worker and the run receipt. An `OK` transition means no new failures in the evaluation period. Only the receipt, empty inventory and released lease establish cleanup.
-
 ```bash
 ALERT_PROFILE=demo docker compose up -d grafana
-scripts/demo-independent-restart.sh 75 agg
+scripts/restart-job.sh 75 agg
 ```
 
 Watch **Alerting** in Grafana during the stop and after catch-up. The demo profile shortens the rate window to one minute with at least five deliveries. Restore the default with `ALERT_PROFILE=default docker compose up -d grafana`.
@@ -114,7 +112,7 @@ The dashboard and alert measure late arrivals against the Kafka append deadline.
 That subset appears separately in **Aggregation outcomes**. Investigate a replay, offset reset or
 backwards broker clock if it rises. The rate covers five minutes and can swing when few deliveries remain.
 
-| Role | AWS demo | Local deployment |
+| Role | AWS EU-1 | Local deployment |
 | --- | --- | --- |
 | Data and recount | Private S3 and embedded DuckDB in a Java Lambda | LocalStack S3 and Java `watch` with the same SQL |
 | Read-only dashboard | API Gateway and a separate serving Lambda | Loopback HTTP listener on port 8082 |
@@ -123,16 +121,8 @@ backwards broker clock if it rises. The rate covers five minutes and can swing w
 
 ## Shared dashboard in AWS
 
-Show the same aggregate page as on the laptop. Open the temporary HTTPS link from the private Actions summary. The static page uses `GET /` and `GET /snapshot`. A public request can read only the sanitized snapshot. It cannot trigger DuckDB queries. Keep the three [Flink dashboards](https://docs.aws.amazon.com/managed-flink/latest/java/how-dashboard.html) in private operator tabs. Control jobs from the service console.
+Open the public HTTPS link in the deployment summary. The page fetches `GET /snapshot` every 15 seconds. The monitor runs the same DuckDB queries on S3 notifications for `raw/` and `agg/`, plus a one-minute schedule. It writes `monitor/latest.json` outside the trigger prefixes. Check the sample time if the page appears behind.
 
-The [Grafana panels](../pageview-monitoring/grafana/dashboards/pipeline.json) use local PromQL and per-postcode counters. Reusing them in AWS would require compatible telemetry or rewritten queries. [Managed Grafana authentication](https://docs.aws.amazon.com/grafana/latest/userguide/authentication-in-AMG.html) and [workspace licensing](https://aws.amazon.com/grafana/pricing/) are additional dependencies for a short public demonstration.
+The monitor and the read-only dashboard use the same Java 17 Lambda package with different IAM roles. The build includes only the Linux ARM64 DuckDB native library and checks the unpacked size before deployment. Grafana, Prometheus and Mailpit run locally.
 
-The monitor runs on creation of `raw/` and `agg/` objects and on a one-minute schedule. It reads bounded files into temporary storage, runs DuckDB, removes the files and uses conditional writes to publish `monitor/latest.json` outside the trigger prefixes. A failed recount preserves the previous snapshot and raises a Lambda error. After three minutes without a fresh result the page marks it stale. The startup minute appears separately once its CloudWatch marker is available and is excluded from published visit totals and rankings.
-
-The monitor and dashboard use the same ARM64 deployment JAR and different roles. The build retains the Linux ARM64 DuckDB native library and checks the [250 MiB unpacked Lambda limit](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html). A reviewed build measured about 111 MiB unpacked. The general-purpose JAR contains additional platform binaries and exceeds the limit. Confirm cold-start time and peak memory on the first deployment.
-
-### Alert drill and recovery
-
-Seven run alarms cover three application health signals, monitor failures, missing monitor invocations, overdue windows and stream iterator age. A durable alarm watches failed controller executions. Confirm the SNS subscription separately from the budget recipient. The aggregation application publishes [custom metrics](https://docs.aws.amazon.com/managed-flink/latest/java/monitoring-metrics-custom.html) for duplicates, late and invalid deliveries. Counts can reset on recovery. Missing measurements display as unknown. An expected raw/live gap alone is not an alarm.
-
-Follow the [AWS stop and restore drill](AWS-Deployment.md#stop-and-restore-one-job). Expect raw growth, aggregation outage, backlog replay, a fresh checked minute and a recovery notification. Record transition times and any unexplained discrepancy. The first rollout verified alarm and recovery transitions to SNS. Check actual job metrics and inbox delivery in the timed drill.
+CloudWatch sends seven alarms to the confirmed SNS topic. They cover each of the three applications, monitor errors, missing monitor invocations, overdue minutes and Kinesis iterator age. A deliberate stop can trigger an alarm. Follow the [stop and restore drill](AWS-Deployment.md#stop-and-restore-one-job) and check the next stored minute after recovery.

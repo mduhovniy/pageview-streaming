@@ -1,6 +1,3 @@
-# Three Managed Flink applications at parallelism one, autoscaling off, system snapshots on.
-# raw and aggregation start first; the generator depends on both so its first records are read from the start.
-
 locals {
   apps = {
     raw = {
@@ -58,7 +55,7 @@ data "aws_iam_policy_document" "flink_assume" {
     condition {
       test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = ["arn:aws:kinesisanalytics:${var.region}:${local.account}:application/${local.prefix}-*"]
+      values   = ["arn:aws:kinesisanalytics:${local.region}:${local.account}:application/${local.prefix}-*"]
     }
   }
 }
@@ -76,7 +73,7 @@ data "aws_iam_policy_document" "flink" {
   statement {
     sid       = "OwnArtifact"
     actions   = ["s3:GetObject", "s3:GetObjectVersion"]
-    resources = ["${local.artifact_arn}/${local.release_path}/${each.value.jar}"]
+    resources = ["${module.storage.bucket_arn}/artifacts/*/${each.value.jar}"]
   }
 
   statement {
@@ -149,7 +146,7 @@ resource "aws_iam_role_policy" "flink" {
 resource "aws_cloudwatch_log_group" "flink" {
   for_each          = local.apps
   name              = "/pageview/${local.prefix}/${each.key}"
-  retention_in_days = var.log_retention_days
+  retention_in_days = 1
 }
 
 resource "aws_cloudwatch_log_stream" "flink" {
@@ -161,7 +158,7 @@ resource "aws_cloudwatch_log_stream" "flink" {
 resource "aws_kinesisanalyticsv2_application" "consumer" {
   for_each               = { for k, v in local.apps : k => v if k != "gen" }
   name                   = "${local.prefix}-${each.key}"
-  runtime_environment    = var.flink_runtime
+  runtime_environment    = "FLINK-2_3"
   service_execution_role = aws_iam_role.flink[each.key].arn
   start_application      = true
 
@@ -170,9 +167,9 @@ resource "aws_kinesisanalyticsv2_application" "consumer" {
       code_content_type = "ZIPFILE"
       code_content {
         s3_content_location {
-          bucket_arn     = local.artifact_arn
-          file_key       = "${local.release_path}/${each.value.jar}"
-          object_version = lookup(var.artifact_versions, each.value.jar, null)
+          bucket_arn = module.storage.bucket_arn
+          file_key   = aws_s3_object.jar[each.value.jar].key
+
         }
       }
     }
@@ -227,7 +224,7 @@ resource "aws_kinesisanalyticsv2_application" "consumer" {
 
 resource "aws_kinesisanalyticsv2_application" "generator" {
   name                   = "${local.prefix}-gen"
-  runtime_environment    = var.flink_runtime
+  runtime_environment    = "FLINK-2_3"
   service_execution_role = aws_iam_role.flink["gen"].arn
   start_application      = true
 
@@ -236,9 +233,9 @@ resource "aws_kinesisanalyticsv2_application" "generator" {
       code_content_type = "ZIPFILE"
       code_content {
         s3_content_location {
-          bucket_arn     = local.artifact_arn
-          file_key       = "${local.release_path}/${local.apps.gen.jar}"
-          object_version = lookup(var.artifact_versions, local.apps.gen.jar, null)
+          bucket_arn = module.storage.bucket_arn
+          file_key   = aws_s3_object.jar[local.apps.gen.jar].key
+
         }
       }
     }
@@ -288,5 +285,19 @@ resource "aws_kinesisanalyticsv2_application" "generator" {
     log_stream_arn = aws_cloudwatch_log_stream.flink["gen"].arn
   }
 
-  depends_on = [aws_iam_role_policy.flink, aws_kinesisanalyticsv2_application.consumer]
+  # The startup probe needs both readers and the dashboard before it can emit traffic.
+  depends_on = [
+    aws_iam_role_policy.flink,
+    aws_kinesisanalyticsv2_application.consumer,
+    aws_s3_bucket_notification.outputs,
+    aws_scheduler_schedule.monitor,
+    aws_apigatewayv2_stage.dashboard,
+    aws_apigatewayv2_route.dashboard,
+    aws_lambda_permission.dashboard_api,
+    aws_cloudwatch_metric_alarm.monitor_errors,
+    aws_cloudwatch_metric_alarm.monitor_silent,
+    aws_cloudwatch_metric_alarm.iterator_age,
+    aws_cloudwatch_metric_alarm.minute_overdue,
+    aws_cloudwatch_metric_alarm.application_down,
+  ]
 }

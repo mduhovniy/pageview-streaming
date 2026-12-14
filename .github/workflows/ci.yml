@@ -84,7 +84,7 @@ jobs:
           python3 gen_alerts.py alerting/default 5m 50 default
           python3 gen_alerts.py alerting/demo 1m 5 demo
           git diff --exit-code -- alerting/
-      - run: shellcheck --severity=warning scripts/demo/*.sh scripts/demo-independent-restart.sh docker/flink/*.sh
+      - run: shellcheck --severity=warning scripts/demo/*.sh scripts/demo-independent-restart.sh docker/*/*.sh
       - run: python3 -c "import json; json.load(open('infra/foundation/statemachine.asl.json'))"
 
   images:

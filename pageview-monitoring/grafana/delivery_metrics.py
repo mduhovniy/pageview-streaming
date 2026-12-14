@@ -2,7 +2,7 @@
 
 AGG = 'job_name="pageview_postcode_agg_stream"'
 RAW = 'job_name="pageview_raw_stream"'
-GEN = 'job_name="pageview_generator"'
+GEN = 'job_name="pageview_generator_stream"'
 OP = "flink_taskmanager_job_task_operator_"
 
 

@@ -16,12 +16,13 @@ Start with the [local deployment](Local-Deployment.md). Use live metrics to see 
 The postcode panels read `postcode_pageviews`, a per-district counter the aggregation job increases when it first publishes a minute object. A replayed minute is not counted twice. Labels are limited to the 269 catalogue districts plus `other`, so arbitrary payload text never becomes a label. The panels use `topk(N, sum by (postcode) (increase(...[$__range])))`. The counter starts at zero when the aggregation job restarts. `increase` absorbs that, but the totals are approximate around a restart. The dashboard's DuckDB numbers are exact.
 
 ```bash
-docker compose run --rm fixture
 docker compose run --rm verify
 docker compose logs --tail=30 watch
 ```
 
-`verify` reads the fixture ledger, checks the exact object contents and runs the DuckDB recount. The `watch` service runs every 15 seconds. It recounts recently closed minutes for Prometheus. It also builds the snapshot from the minute objects of the last ten minutes, the raw arrival hours that can hold their visits, Flink REST job states and Prometheus counters. It publishes the snapshot to `monitor/latest.json` (ETag-guarded, never older than the visible one). It serves `GET /` and `GET /snapshot` and rejects every other path, method and query string.
+`verify` reads the startup minute from the generator's `ProbeMinute` gauge in Prometheus. It checks the exact raw payloads and sorted minute file in LocalStack and runs a DuckDB recount. The dashboard reports this minute separately under `probe` in `/snapshot` while it is in the lookback window. It excludes the probe from normal traffic totals and postcode rankings. Grafana's counters include the probe.
+
+The `watch` service runs every 15 seconds. It recounts recently closed minutes for Prometheus. It also builds the snapshot from the minute objects of the last ten minutes, the raw arrival hours that can hold their visits, Flink REST job states and Prometheus counters. It publishes the snapshot to `monitor/latest.json` (ETag-guarded, never older than the visible one). It serves `GET /` and `GET /snapshot` and rejects every other path, method and query string.
 
 Snapshot states: `ok`, `idle` (no traffic, jobs running), `degraded` (a job is not running, or a populated minute is missing 30 s after its cutoff), `stale` (no minute published for three minutes while traffic exists) and `unknown` (storage could not be read). A value that could not be read is `null` and shown as unknown, never as zero. Published minutes stay `provisional` until delayed visits can no longer change their raw recount: cutoff plus `LATE_DELAY_MINUTES` plus one minute.
 
@@ -85,15 +86,9 @@ WHERE minute_utc IN (SELECT minute_utc FROM live)
 ORDER BY minute_utc, postcode;
 ```
 
-For the isolated default fixture, use the UTC minute in its ledger. Expect these values.
+For the [startup minute](Local-Deployment.md#verify-the-startup-minute), use the UTC time printed by `verify`. Six deliveries include one duplicate and one late visit. Expect **five raw visits, four live visits and a gap of one** across all districts. The district names depend on `SEED`.
 
-| District | Raw | Live | Gap |
-| --- | ---: | ---: | ---: |
-| EC2 | 1 | 1 | 0 |
-| SW19 | 4 | 3 | 1 |
-| **Total** | **5** | **4** | **1** |
-
-Six deliveries include one duplicate. A positive difference can include late visits and rejected business data with readable fields. A negative difference can indicate raw publication lag. Recheck after refresh, then investigate a persistent deficit per postcode. The SQL is a recount of parseable rows. Arrival metadata and exact duplicate decisions cannot be reconstructed from payloads alone. Use the ledger for a deterministic verdict.
+For regular traffic, a positive difference can include late visits and rejected business data with readable fields. A negative difference can indicate raw publication lag. Recheck after refresh, then investigate a persistent deficit per postcode. SQL recounts parseable rows. The payloads alone cannot tell you the arrival time or which delivery was a duplicate.
 
 ## Local alerts and AWS equivalents
 

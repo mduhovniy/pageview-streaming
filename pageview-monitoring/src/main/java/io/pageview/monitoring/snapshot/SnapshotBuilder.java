@@ -112,7 +112,7 @@ public final class SnapshotBuilder {
             }
             fill(root, in, from, current, now, jobs, c.probeMinuteSeconds());
         } finally {
-            deleteTree(tmp);
+            DuckChecks.deleteDownloads(tmp);
         }
         return root;
     }
@@ -281,15 +281,6 @@ public final class SnapshotBuilder {
         } else {
             n.put(field, OutputLayout.isoSeconds(millis));
         }
-    }
-
-    private static void deleteTree(Path dir) throws IOException {
-        try (var files = Files.newDirectoryStream(dir)) {
-            for (Path f : files) {
-                Files.deleteIfExists(f);
-            }
-        }
-        Files.deleteIfExists(dir);
     }
 
     public static byte[] toBytes(ObjectNode snapshot) throws IOException {

@@ -43,22 +43,16 @@ public final class DuckChecks implements AutoCloseable {
 
     /**
      * Postcode comparison for one event minute: raw visits whose payload time falls in the minute, against the
-     * live minute file. A raw-only or live-only postcode still appears. {@code userFilter} optionally limits the
-     * raw side to a set of user ids (the fixture's reserved range).
+     * live minute file. A raw-only or live-only postcode still appears.
      */
-    public List<Row> compareMinute(Collection<Path> rawFiles, Path aggFile, long minuteStartSeconds,
-                                   Collection<Long> userFilter) throws SQLException {
-        String raw = rawFiles.isEmpty() ? "(SELECT NULL::VARCHAR AS postcode, NULL::BIGINT AS user_id, NULL::BIGINT AS \"timestamp\" WHERE false)"
-                : "read_ndjson([" + rawFiles.stream().map(DuckChecks::quote).collect(Collectors.joining(","))
-                + "], columns=" + RAW_COLUMNS + ", ignore_errors=true)";
+    public List<Row> compareMinute(Collection<Path> rawFiles, Path aggFile, long minuteStartSeconds) throws SQLException {
+        String raw = rawSource(rawFiles);
         String live = aggFile == null ? "(SELECT NULL::VARCHAR AS postcode, NULL::BIGINT AS pageviews WHERE false)"
                 : "read_ndjson(" + quote(aggFile) + ", columns=" + AGG_COLUMNS + ")";
-        String users = userFilter == null || userFilter.isEmpty() ? ""
-                : " AND user_id IN (" + userFilter.stream().map(String::valueOf).collect(Collectors.joining(",")) + ")";
         String sql = "WITH raw_counts AS (\n"
                 + "  SELECT postcode, count(*) AS raw_views FROM " + raw + "\n"
                 + "  WHERE \"timestamp\" >= " + minuteStartSeconds + " AND \"timestamp\" < " + (minuteStartSeconds + 60)
-                + " AND postcode IS NOT NULL" + users + "\n"
+                + " AND postcode IS NOT NULL\n"
                 + "  GROUP BY postcode),\n"
                 + "live_counts AS (SELECT postcode, pageviews AS live_views FROM " + live + ")\n"
                 + "SELECT postcode, coalesce(raw_views, 0) AS raw_views, coalesce(live_views, 0) AS live_views\n"
@@ -150,6 +144,16 @@ public final class DuckChecks implements AutoCloseable {
         Path p = dir.resolve(key.replace('/', '_'));
         Files.write(p, body);
         return p;
+    }
+
+    /** Each recount owns one flat temporary directory, including when a query fails. */
+    public static void deleteDownloads(Path dir) throws IOException {
+        try (var files = Files.newDirectoryStream(dir)) {
+            for (Path file : files) {
+                Files.deleteIfExists(file);
+            }
+        }
+        Files.deleteIfExists(dir);
     }
 
     private static String quote(Path p) {

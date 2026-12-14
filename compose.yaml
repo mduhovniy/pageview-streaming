@@ -43,7 +43,7 @@ x-flink-properties: &flink-properties
     metrics.reporter.prom.port: 9249
 
 x-kafka-image: &kafka-image
-  image: apache/kafka:4.3.2
+  image: apache/kafka:4.4.0
 
 x-flink-image: &flink-image
   image: pageview-streaming/flink:local
@@ -180,7 +180,7 @@ services:
       - "127.0.0.1:9090:9090"
 
   grafana:
-    image: grafana/grafana:13.1.12
+    image: grafana/grafana:13.4.0
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
@@ -208,7 +208,7 @@ services:
 
   # Local inbox for alert mail. SMTP is internal; the web inbox is on loopback.
   mailpit:
-    image: axllent/mailpit:v1.29.6
+    image: axllent/mailpit:v1.35.0
     environment:
       MP_MAX_MESSAGES: "500"
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
@@ -273,7 +273,7 @@ services:
   # Testcontainers needs the Docker socket, so this one-shot tool mounts it. The source is mounted read-only.
   it:
     profiles: [tools]
-    image: maven:3.9.16-eclipse-temurin-17
+    image: maven:3.10.0-eclipse-temurin-27
     working_dir: /build
     command:
       - sh

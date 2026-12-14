@@ -112,6 +112,17 @@ class SnapshotBuilderTest {
     }
 
     @Test
+    void postcodeRankingsKeepDistinctUnitsInTheSameDistrict() throws Exception {
+        raw(visit(1, "EH4 3YE", M0402, 1), visit(2, "EH4 3YE", M0402, 2), visit(3, "EH4 5AB", M0402, 3));
+        agg(M0402, Map.of("EH4 3YE", 2, "EH4 5AB", 1));
+        ObjectNode s = build(allRunning);
+        assertThat(s.at("/leader/postcode").asText()).isEqualTo("EH4 3YE");
+        assertThat(s.get("top_districts")).extracting(n -> n.get("postcode").asText())
+                .containsExactly("EH4 3YE", "EH4 5AB");
+        assertThat(s.at("/totals/gap_published_minutes").asLong()).isZero();
+    }
+
+    @Test
     void publishedMinutesGiveLeaderTopAndGap() throws Exception {
         raw(visit(1, "SW19", M0402, 1), visit(2, "SW19", M0402, 2), visit(3, "EC1", M0402, 3),
                 visit(4, "SW19", M0403, 1), visit(5, "N1", M0403, 2), visit(6, "N1", M0403, 59),

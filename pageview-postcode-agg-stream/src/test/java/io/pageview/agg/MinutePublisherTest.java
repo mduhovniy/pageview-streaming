@@ -2,6 +2,7 @@ package io.pageview.agg;
 
 import io.pageview.common.store.InMemoryObjectStore;
 import io.pageview.common.store.ObjectStoreSpec;
+import io.pageview.common.traffic.PostcodeCatalogue;
 import org.apache.flink.streaming.api.operators.ProcessOperator;
 import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 import org.junit.jupiter.api.Test;
@@ -49,11 +50,13 @@ class MinutePublisherTest {
         assertThat(new String(body, StandardCharsets.UTF_8)).contains("\"A\\\"B\"");
     }
 
-    @org.junit.jupiter.api.Test
-    void metricLabelsAreCatalogueDistrictsOrOther() {
-        assertThat(MinutePublisher.districtLabel("SW19")).isEqualTo("SW19");
-        assertThat(MinutePublisher.districtLabel("ec2a 1nt")).isEqualTo("EC2");
-        assertThat(MinutePublisher.districtLabel("ZZ9")).isEqualTo("other");
-        assertThat(MinutePublisher.districtLabel("<script>")).isEqualTo("other");
+    @Test
+    void metricsKeepFullGeneratedPostcodesAndLimitUnknownLabels() {
+        for (String postcode : PostcodeCatalogue.standard().postcodes()) {
+            assertThat(MinutePublisher.postcodeLabel(postcode)).isEqualTo(postcode);
+        }
+        assertThat(MinutePublisher.postcodeLabel("SW19")).isEqualTo("other");
+        assertThat(MinutePublisher.postcodeLabel("ZZ9 9ZZ")).isEqualTo("other");
+        assertThat(MinutePublisher.postcodeLabel("<script>")).isEqualTo("other");
     }
 }

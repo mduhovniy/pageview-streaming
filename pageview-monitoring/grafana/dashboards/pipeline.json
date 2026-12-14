@@ -31,7 +31,7 @@
     {
       "type": "gauge",
       "title": "Leader postcode",
-      "description": "District with the most published live pageviews in the dashboard time range. The number is its total; the arc shows its share of all districts.",
+      "description": "Postcode with the most published live pageviews in the dashboard time range. The number is its total. The arc shows its share of all postcodes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -94,7 +94,7 @@
             "uid": "prometheus"
           },
           "expr": "sum(round(sum by (postcode) (increase(flink_taskmanager_job_task_operator_postcode_pageviews{job_name=\"pageview_postcode_agg_stream\"}[$__range]))))",
-          "legendFormat": "all districts",
+          "legendFormat": "all postcodes",
           "refId": "B",
           "instant": true
         }
@@ -110,7 +110,7 @@
             },
             "mappings": [
               {
-                "fieldName": "all districts",
+                "fieldName": "all postcodes",
                 "handlerKey": "max"
               }
             ]
@@ -122,7 +122,7 @@
     {
       "type": "barchart",
       "title": "Top 10 postcodes",
-      "description": "Published live pageviews per district, summed over the dashboard time range. Counted once when a minute object is first written, so replays are not double counted. Late visits are excluded.",
+      "description": "Published live pageviews per postcode, summed over the dashboard time range. Counted once when a minute object is first written, so replays are not double counted. Late visits are excluded.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

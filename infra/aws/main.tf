@@ -45,6 +45,11 @@ resource "aws_s3_object" "jar" {
 
   lifecycle {
     create_before_destroy = true
+
+    precondition {
+      condition     = var.deployment_id != "0-0"
+      error_message = "Set the run and attempt for a deployment. Only destroy can omit them."
+    }
   }
 
   depends_on = [module.storage]

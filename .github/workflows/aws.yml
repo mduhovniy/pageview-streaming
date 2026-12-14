@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       destroy:
-        description: Destroy the stack and its data. Ignore all traffic settings.
+        description: Destroy the workload and data. Leave unchecked to deploy and keep running.
         type: boolean
         default: false
       tps:
@@ -94,10 +94,14 @@ jobs:
             -backend-config="allowed_account_ids=[\"$TF_VAR_expected_account_id\"]"
 
       - name: Destroy workload and data
+        id: destroy
         if: inputs.destroy
-        run: terraform -chdir=infra/aws destroy -input=false -auto-approve -lock-timeout=5m
+        run: |
+          terraform -chdir=infra/aws destroy -input=false -auto-approve -lock-timeout=5m
+          echo "EU-1 workload and data removed. Terraform state remains in S3." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy infrastructure and pipelines
+        id: apply
         if: ${{ !inputs.destroy }}
         env:
           TF_VAR_deployment_id: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -106,10 +110,24 @@ jobs:
           TF_VAR_late_delay_minutes: ${{ inputs.late_delay_minutes }}
           TF_VAR_duplicate_percent: ${{ inputs.duplicate_percent }}
           TF_VAR_grace_seconds: ${{ inputs.grace_seconds }}
-        run: |
-          terraform -chdir=infra/aws apply -input=false -auto-approve -lock-timeout=5m
+        run: terraform -chdir=infra/aws apply -input=false -auto-approve -lock-timeout=5m
 
-      - name: Resume applications paused in the console
+      - name: Verify that only this release remains in S3
+        if: ${{ !inputs.destroy }}
+        run: |
+          set -euo pipefail
+          release=$(terraform -chdir=infra/aws output -json release)
+          bucket=$(jq -er '.bucket' <<<"$release")
+          aws s3api list-object-versions --bucket "$bucket" --expected-bucket-owner "$TF_VAR_expected_account_id" \
+            --prefix artifacts/ --output json |
+            jq -e --argjson expected "$release" --arg prefix "artifacts/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/" '
+              (.DeleteMarkers | length) == 0 and
+              (.Versions | length) == 4 and
+              ([.Versions[].Key] | sort) == $expected.keys and
+              all(.Versions[]; .IsLatest and .VersionId == "null" and .Size > 0 and (.Key | startswith($prefix)))
+            ' || { echo "::error::Expected only the four current, unversioned JARs under artifacts/. Inspect the workload bucket."; exit 1; }
+
+      - name: Check both readers before resuming the generator
         if: ${{ !inputs.destroy }}
         run: |
           set -euo pipefail
@@ -134,4 +152,14 @@ jobs:
             test "$state" = RUNNING
           done
           url=$(terraform -chdir=infra/aws output -raw dashboard_url)
-          echo "Dashboard $url" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### EU-1 is running"
+            echo "[$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) deployed. Four current JARs verified."
+            echo "[Dashboard]($url) and [snapshot](${url%/}/snapshot)"
+            echo "Stop all three applications between sessions. Run this workflow with **destroy** to remove the workload and data."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report incomplete deployment or cleanup
+        if: failure() && (steps.apply.outcome == 'failure' || steps.apply.outcome == 'success' || steps.destroy.outcome == 'failure')
+        run: |
+          echo "::warning::Resources may still be running. Check the EU-1 stack before retrying. Destroy removes the workload and its data."

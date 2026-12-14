@@ -1,6 +1,6 @@
 # Security for the personal AWS demo
 
-Use this checklist with [foundation setup](AWS-Foundation.md) and [demo deployment](AWS-Deployment.md). The first real plan and read-only service checks passed. Resource creation, execution roles, recovery and live teardown still need an approved deployment. Keep account identifiers, recipients, sign-in codes, session caches, plans, tokens and private outputs out of Git and PR comments. Use synthetic visits only.
+Use this checklist with [foundation setup](AWS-Foundation.md) and [demo deployment](AWS-Deployment.md). Keep account identifiers, recipients, sign-in codes, session caches, plans, tokens and private outputs out of Git and PR comments. Use synthetic visits only.
 
 ## Who can do what
 
@@ -16,7 +16,7 @@ Use this checklist with [foundation setup](AWS-Foundation.md) and [demo deployme
 | Dashboard handler | Read the single published snapshot and bundled static assets. No raw, stream, status-control or state access. |
 | Operator | View the three application dashboards. Allow normal stop and restore for the selected run's aggregation application. Keep manual destroy privileges in the recovery role. |
 
-Pin the expected personal account in the AWS provider and verify caller identity and `eu-west-1` before each write. Keep regional resources in Ireland. Restrict global IAM, billing and identity operations separately. Validate an exact GitHub OIDC audience, owner/repository identity, protected ref or environment and approved workflow using the [available AWS condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html). Check the actual subject format, including immutable IDs. An environment subject can replace a branch subject. Enforce the allowed branches in environment rules too.
+Pin the expected personal account in the AWS provider and verify caller identity and `eu-west-1` before each write. Keep regional resources in EU-1. Restrict global IAM, billing and identity operations separately. Validate an exact GitHub OIDC audience, owner/repository identity, protected ref or environment and approved workflow using the [available AWS condition keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html). Check the actual subject format, including immutable IDs. An environment subject can replace a branch subject. Enforce the allowed branches in environment rules too.
 
 CI uses a read-only repository token. A fresh Git repository fetches the exact event SHA over HTTPS. The authorization header is scoped to GitHub and passed through the environment for one fetch. No token is written to the remote URL or Git configuration. Other actions are pinned to commit IDs. Protect changes to the default branch, workflow files and dependency manifests.
 
@@ -31,11 +31,13 @@ PR jobs have no AWS credentials. The post-merge check uses the successful `main`
 - Runtime roles require the foundation permissions boundary. The monitor and public handler have different permissions even though they share a JAR. Every application and Lambda uses the object version checked by the worker. The private release bucket is versioned. Publish only from a trusted revision using conditional creation.
 - The foundation does not issue personal operator or emergency login credentials. Establish and test delegated recovery access before a run. The only access available during the initial review was an owner-approved isolated sign-in. New long-term credentials are unnecessary.
 
+The dashboard API carries the run tags. Its `$default` stage uses a dedicated Terraform provider with the same region and account checks, without automatic tags. This avoids a denied tag request during `CreateStage`. The worker retains its existing restriction to the tagged API. The stage is part of the API and is removed with it.
+
 ## State and recovery
 
 **GitHub starts the workflow. AWS keeps Terraform state.** A laptop may run a recovery plan against the same backend. It does not need a permanent credential or a running terminal during the demo.
 
-1. Provision a separate private S3 state bucket in Ireland with versioning, encryption, bucket-owner enforcement, full public access blocking and TLS-only access. Create it once with a reviewed bootstrap root and migrate that root's initial state from protected local storage. Verify the migration before removing the local copy. Never put this bucket in a demo destroy plan.
+1. Provision a separate private S3 state bucket in EU-1 with versioning, encryption, bucket-owner enforcement, full public access blocking and TLS-only access. Create it once with a reviewed bootstrap root and migrate that root's initial state from protected local storage. Verify the migration before removing the local copy. Never put this bucket in a demo destroy plan.
 2. Keep distinct keys for the foundation and individual demos, for example `demo/<run-id>/terraform.tfstate`. Bind each run to its immutable configuration, variable set and provider lock. Use [native S3 locking](https://developer.hashicorp.com/terraform/language/backend/s3) with `use_lockfile = true` and `encrypt = true`. Scope listing to the prefix. Grant get and put on the state object, and get, put and delete on its `.tflock`. Deny routine deletion of state and old versions.
 3. Do not upload state or saved plans to GitHub branches, issues, PRs, artifacts, caches or logs. [Plans and state may contain secrets](https://developer.hashicorp.com/terraform/language/manage-sensitive-data) even if output is marked sensitive. Supply credentials via the session. Use references to secrets when feasible. Treat the private backend and any email subscription state as sensitive.
 4. Serialize the whole run separately from the short Terraform lock. The lease prevents two demos, a drill and a destroy from racing. Never hold a Terraform lock during the live wait. Record release digest, run ID, target account, backend coordinates and absolute expiry privately before apply. Permit the guard to recover a stale lease after the owner is confirmed inactive.

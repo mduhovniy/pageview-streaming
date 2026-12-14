@@ -45,3 +45,13 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "pip"
+    directory: "/infra/foundation/controller"
+    schedule: { interval: weekly }
+    groups:
+      controller:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

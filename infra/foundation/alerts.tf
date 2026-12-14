@@ -31,7 +31,7 @@ resource "aws_sns_topic_subscription" "email" {
 # This alarm survives a broken deployment and deletion of the run-specific alarms.
 resource "aws_cloudwatch_metric_alarm" "run_failed" {
   alarm_name          = "${var.name_prefix}-execution-failed"
-  alarm_description   = "Demo execution failed. Inspect the cleanup receipt and active lease."
+  alarm_description   = "EU-1 demo execution failed. Open the latest failed pageview-demo-run execution in Step Functions. Check the destroy worker, cleanup receipt and active lease before retrying. OK means no new failures in the last minute. It does not confirm cleanup."
   namespace           = "AWS/States"
   metric_name         = "ExecutionsFailed"
   dimensions          = { StateMachineArn = local.machine_arn }

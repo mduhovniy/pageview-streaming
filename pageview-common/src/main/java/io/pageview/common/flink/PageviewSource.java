@@ -2,6 +2,7 @@ package io.pageview.common.flink;
 
 import io.pageview.common.stream.StreamConfig;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.connector.aws.config.AWSConfigConstants;
 import org.apache.flink.connector.kafka.source.KafkaSource;
@@ -88,7 +89,8 @@ public final class PageviewSource {
             StreamExecutionEnvironment env, StreamConfig c) {
         DataStreamSource<PageviewEnvelope> source = switch (c.backend()) {
             case KAFKA -> env.fromSource(kafkaSource(c), arrivalTimeWatermarks(), "kafka-pageviews");
-            case KINESIS -> env.fromSource(kinesisSource(c), arrivalTimeWatermarks(), "kinesis-pageviews");
+            case KINESIS -> env.fromSource(kinesisSource(c), arrivalTimeWatermarks(), "kinesis-pageviews",
+                    TypeInformation.of(PageviewEnvelope.class));
         };
         // Different uids: a savepoint from one transport can never restore into the other.
         return source

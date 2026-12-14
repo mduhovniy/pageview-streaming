@@ -59,6 +59,9 @@ jobs:
       - if: matrix.root == 'infra'
         run: terraform fmt -check -recursive
         working-directory: ${{ matrix.root }}
+      - if: matrix.root == 'infra/foundation'
+        name: Prepare controller with the verified Python SDK
+        run: python3 -I infra/foundation/controller/prepare.py
       - run: terraform init -backend=false -input=false -lockfile=readonly
         working-directory: ${{ matrix.root }}
       - run: terraform validate
@@ -75,6 +78,12 @@ jobs:
     steps:
       - *source
       - run: python3 -m unittest discover -s infra/foundation/controller -v
+      - name: Check generated alert profiles
+        working-directory: pageview-monitoring/grafana
+        run: |
+          python3 gen_alerts.py alerting/default 5m 50 default
+          python3 gen_alerts.py alerting/demo 1m 5 demo
+          git diff --exit-code -- alerting/
       - run: shellcheck --severity=warning scripts/demo/*.sh scripts/demo-independent-restart.sh docker/flink/*.sh
       - run: python3 -c "import json; json.load(open('infra/foundation/statemachine.asl.json'))"
 
@@ -87,6 +96,19 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - run: docker compose config -q
       - run: docker compose --profile tools build
+      - name: Plan all three Kinesis jobs without network access
+        run: |
+          docker run --rm --network none --hostname localhost --entrypoint /bin/bash \
+            -e STREAM_BACKEND=kinesis -e AWS_REGION=eu-west-1 -e AWS_EC2_METADATA_DISABLED=true \
+            -e KINESIS_STREAM_ARN=arn:aws:kinesis:eu-west-1:111122223333:stream/pageviews \
+            -e OUTPUT_URI=s3://pv-test/ -e PROBE_GRACE_SECONDS=5 -e GRACE_SECONDS=5 \
+            pageview-streaming/flink:local -ec '
+              for job in raw-stream postcode-agg-stream generator-stream; do
+                echo "Checking $job"
+                /opt/flink/bin/flink info -p 1 "/opt/flink/usrlib/pageview-$job.jar" >/tmp/plan
+                grep -q "Execution Plan" /tmp/plan
+              done
+            '
 
   secrets:
     name: Secret scan

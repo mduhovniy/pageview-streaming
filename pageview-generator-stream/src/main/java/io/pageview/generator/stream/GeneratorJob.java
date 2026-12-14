@@ -22,10 +22,11 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Settings: STREAM_BACKEND and its transport settings (see {@link StreamConfig}), TPS (1), LATE_PERCENT (0.1),
  * LATE_DELAY_MINUTES (2), DUPLICATE_PERCENT (0.1), SEED (1), CHECKPOINT_INTERVAL_SECONDS (10).
+ * Set PROBE_GRACE_SECONDS to the aggregation grace period to check the first minute before live traffic.
  */
 public final class GeneratorJob {
 
-    public static final String JOB_NAME = "pageview-generator";
+    public static final String JOB_NAME = "pageview-generator-stream";
     private static final Logger LOG = LoggerFactory.getLogger(GeneratorJob.class);
 
     private GeneratorJob() {

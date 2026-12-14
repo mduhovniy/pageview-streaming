@@ -273,7 +273,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_jobmanager_job_uptime{job_name=\"pageview_generator\"} / 1000 or on() vector(0)",
+          "expr": "flink_jobmanager_job_uptime{job_name=\"pageview_generator_stream\"} / 1000 or on() vector(0)",
           "refId": "A",
           "instant": true
         }

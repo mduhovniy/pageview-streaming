@@ -2,6 +2,8 @@
 
 Use [the existing foundation](AWS-Foundation.md) for each release. **EU-1** means `eu-west-1` in all API calls, ARNs, SDK settings and Terraform providers. Each run provisions three Managed Flink applications, one Kinesis shard, a private data bucket and the [monitoring stack](Monitoring.md).
 
+Terraform sets parallelism to one and enables checkpoints every 10 seconds with a minimum pause of 5 seconds for each application. When Flink locks the configuration, the jobs keep the runtime settings, including the checkpoint timeout, failure tolerance and retention policy. Changing those values in the job causes Flink to reject it at submission. For local runs, `CHECKPOINT_INTERVAL_SECONDS` still controls the interval.
+
 ## Choose a run
 
 | Trigger | Result | Cleanup |

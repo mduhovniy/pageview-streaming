@@ -1,6 +1,6 @@
 # Pageview streaming
 
-Three Flink jobs generate visits, archive the original events and count pageviews by postcode in one-minute UTC windows. DuckDB independently recounts the archive so you can see which visits missed the live cutoff.
+Three single-slot Flink jobs generate visits, archive their original JSON and count pageviews by UK postcode district in UTC minutes. DuckDB recounts the archive so you can see which visits arrived too late for the published counts.
 
 ```json
 {"user_id":1234,"postcode":"SW19","webpage":"www.website.com/index.html","timestamp":1611662684}
@@ -8,7 +8,7 @@ Three Flink jobs generate visits, archive the original events and count pageview
 
 ## Run locally
 
-Allow about four CPUs and 8 GB of memory for Docker. From the repository root, run these commands in order.
+Give Docker about four CPUs and 8 GB of memory. From the repository root run
 
 ```bash
 docker compose up --build -d --wait
@@ -16,39 +16,20 @@ docker compose run --rm admin status
 docker compose run --rm verify
 ```
 
-On a fresh start, the Flink generator tests one UTC minute before producing regular traffic. `verify` waits for the stored output and checks **five raw visits and four live visits**. Both consumers discard one duplicate. One late visit appears only in the archive. See [the startup check](docs/Local-Deployment.md#verify-the-startup-minute) for timing and how to repeat it.
+On a fresh start the generator sends a duplicate and a late visit. Expect **five archived visits, four live visits and one late visit**. Continuous traffic follows automatically. Open the [DuckDB dashboard](http://localhost:8082), [Flink](http://localhost:8081) or [Grafana](http://localhost:3000). Use the same ten-minute interval for comparisons.
 
-Open the [DuckDB dashboard](http://localhost:8082) for totals, the gap and the leading postcodes. It refreshes every 15 seconds. Select **Last 10 minutes** in [Grafana](http://localhost:3000) to compare the default lookback. Check [Flink](http://localhost:8081) for job health, [Prometheus](http://localhost:9090) for metrics and [Mailpit](http://localhost:8025) for local alerts. Stop the stack with `docker compose down`. Export any LocalStack objects you need first.
+Run `docker compose down` to stop. Export any local objects you need first. See [local deployment](docs/Local-Deployment.md) for traffic controls, recovery and reset.
 
-## What runs where
+## GitHub Actions
 
-| Component | Local | AWS EU-1 (`eu-west-1`) |
+| Workflow | Trigger | Result |
 | --- | --- | --- |
-| Compute | Three jobs on a three-slot session cluster | Three Managed Flink applications with one processing slot each |
-| Stream | One Kafka partition | One provisioned Kinesis shard |
-| Storage | LocalStack S3 | Private S3 with separate state, artifact and data buckets |
-| Monitoring | DuckDB watcher, loopback dashboard, Grafana and Mailpit | DuckDB on Lambda, read-only HTTPS dashboard, CloudWatch and SNS |
-| Lifetime | Until stopped | Immediate teardown after verification or 1–60 minutes after readiness, default 30 |
+| CI | Pull request or push to `main` | Docker runs Maven verify with Kafka Testcontainers and Flink MiniCluster. |
+| AWS EU-1 Deployment | Manual, from `main` | Build and apply one stack, or select **destroy** to remove it. |
+| Dependabot Updates | Weekly | Propose grouped dependency updates for review. |
 
-`STREAM_BACKEND` selects the connector for all three jobs. Default traffic is one visit per second, with 0.1% delayed by two minutes and 0.1% resent as exact duplicates. The event timestamp selects the minute. Stream arrival must precede minute end plus the configured grace period, five seconds by default. Both consumers suppress repeated `event_id` values for one hour. Identical payloads with different IDs count separately.
+**Merging a PR never deploys to AWS.** [AWS deployment](docs/AWS-Deployment.md) uses a single Kinesis shard in `eu-west-1` instead of the local Kafka partition. The cloud stack keeps running and billing until you destroy it. Stopping the generator only pauses traffic.
 
-## Releases and CI
+Both environments default to one visit per second, 0.1% delayed by two minutes, 0.1% exact duplicates and five seconds of aggregation grace.
 
-Pull requests and pushes to `main` run tests, build the images, validate Terraform and scan for secrets. Weekly dependency updates are grouped by ecosystem for review. Merged branches are deleted by GitHub.
-
-After [foundation setup](docs/AWS-Foundation.md), a successful `main` build for a merged PR can start the **full AWS stack with immediate teardown**. The release must match the merged files and the approved digest. Direct pushes, open PRs and repeated runs cannot start a deployment. For a timed session use **Actions → EU-1 demo**. AWS owns the timer and cleanup.
-
-**EU-1** is the project label for AWS region `eu-west-1`. The durable foundation is in place. Every changed Git tree, including a dependency update, needs its own verified bundle before a merge can start a demo. Allow about **$0.32 per immediate run** at the [assumed rollout and cleanup times](docs/AWS-Costs.md), plus shared foundation charges. A $90 budget alert can lag behind actual spend.
-
-## Guides
-
-| Goal | Guide |
-| --- | --- |
-| Configure traffic, recover a job or reset the laptop stack | [Local deployment](docs/Local-Deployment.md) |
-| Compare counts, SQL, dashboards and alerts | [Monitoring and DuckDB](docs/Monitoring.md) |
-| Understand delivery, late data and checkpoints | [Architecture](docs/pageviews-architecture.md) |
-| Set up protected access and publish a release | [AWS foundation](docs/AWS-Foundation.md) |
-| Run a demo, practise recovery and verify cleanup | [AWS deployment](docs/AWS-Deployment.md) |
-| Review permissions, public exposure and state | [Cloud security](docs/Cloud-Security.md) |
-| Estimate costs and compare alternatives | [EU-1 costs and timings](docs/AWS-Costs.md) |
-| Check delivery status and outstanding rollout tests | [Implementation plan](docs/Pageviews-Implementation-Plan.md) |
+See [architecture](docs/pageviews-architecture.md) for event identity and recovery, [monitoring](docs/Monitoring.md) for SQL and alerts, and [cloud security](docs/Cloud-Security.md) for access and state protection.

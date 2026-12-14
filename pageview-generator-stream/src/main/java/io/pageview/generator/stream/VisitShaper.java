@@ -70,6 +70,7 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
     private final TrafficConfig config;
     private final int probeGrace;
     private transient ValueState<Long> probeDeadline;
+    private transient ValueState<Long> probeStart;
     private transient volatile long probeMinuteSeconds;
 
     private transient SyntheticTraffic traffic;
@@ -101,6 +102,7 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
         traffic = new SyntheticTraffic(config, PostcodeCatalogue.standard());
         var rc = getRuntimeContext();
         probeDeadline = rc.getState(new ValueStateDescriptor<>("probe-deadline", Types.LONG));
+        probeStart = rc.getState(new ValueStateDescriptor<>("probe-start", Types.LONG));
         salt = rc.getState(new ValueStateDescriptor<>("run-salt", Types.LONG));
         pending = rc.getMapState(new MapStateDescriptor<>("pending-visits", Types.LONG,
                 Types.LIST(TypeInformation.of(OutgoingRecord.class))));
@@ -144,7 +146,7 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
 
     private void shape(long index, long planned, TimerService timers, Collector<OutgoingRecord> out) throws Exception {
         long now = timers.currentProcessingTime();
-        if (probeGrace >= 0 && preparingDemo(planned, out)) {
+        if (probeGrace >= 0 && preparingProbe(planned, out)) {
             return;
         }
         SyntheticTraffic.Planned p = traffic.plan(salt.value(), index);
@@ -181,7 +183,7 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
      * is approaching, even with an hour of grace. A short margin keeps normal sink batching away
      * from the deadline. Heartbeats continue while the job waits for the cutoff.
      */
-    private boolean preparingDemo(long now, Collector<OutgoingRecord> out) throws Exception {
+    private boolean preparingProbe(long now, Collector<OutgoingRecord> out) throws Exception {
         Long deadline = probeDeadline.value();
         if (deadline == null) {
             long grace = probeGrace * 1000L;
@@ -197,20 +199,30 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
                     emit(record.copy(), out, now);
                 }
             }
+            probeStart.update(start);
             probeDeadline.update(deadline);
             probeMinuteSeconds = start / 1000L;
             return true;
         }
-        // A negative deadline marks completion and still carries the minute across restores.
-        probeMinuteSeconds = (Math.abs(deadline) - 60_000L - probeGrace * 1000L) / 1000L;
+        // Older savepoints contain only the signed deadline. Restore those with their original grace.
+        if (probeMinuteSeconds == 0) {
+            Long start = probeStart.value();
+            if (start == null) {
+                start = Math.abs(deadline) - 60_000L - probeGrace * 1000L;
+                probeStart.update(start);
+            }
+            probeMinuteSeconds = start / 1000L;
+        }
         if (deadline < 0L) {
             return false;
         }
-        if (now < deadline + 2_000L) {
+        long start = probeMinuteSeconds * 1000L;
+        long cutoff = start + 60_000L + probeGrace * 1000L;
+        if (now < cutoff + 2_000L) {
             return true;
         }
-        emit(probeVisit(deadline - 60_000L - probeGrace * 1000L, 5), out, now);
-        probeDeadline.update(-deadline);
+        emit(probeVisit(start, 5), out, now);
+        probeDeadline.update(-cutoff);
         return false;
     }
 

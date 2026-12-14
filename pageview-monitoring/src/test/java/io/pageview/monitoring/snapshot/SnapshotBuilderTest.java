@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -76,6 +77,23 @@ class SnapshotBuilderTest {
         assertThat(s.at("/totals/raw").asLong()).isEqualTo(1);
         assertThat(s.at("/totals/live").asLong()).isEqualTo(1);
         assertThat(s.at("/leader/postcode").asText()).isEqualTo("N1");
+    }
+
+    @Test
+    void stoppingTheGeneratorKeepsTheProbeOutOfLiveTraffic() throws Exception {
+        raw(visit(1, "SW19", M0402, 0), visit(2, "N1", M0403, 2));
+        agg(M0402, Map.of("SW19", 1));
+        agg(M0403, Map.of("N1", 1));
+        var previous = new SnapshotBuilder(store, allRunning,
+                () -> new Sources.Counters(1L, 1L, 0L, 0L, "ms", Instant.ofEpochMilli(NOW), M0402 / 1000),
+                clock, SnapshotBuilder.Options.defaults()).build();
+        SnapshotPublisher.publish(store, previous);
+
+        var stopped = build(() -> List.of(new Sources.JobHealth("generator", "READY", Instant.ofEpochMilli(NOW))));
+        assertThat(stopped.at("/probe/raw").asLong()).isEqualTo(1);
+        assertThat(stopped.at("/totals/live").asLong()).isEqualTo(1);
+        assertThat(stopped.at("/totals/raw").asLong()).isEqualTo(1);
+        assertThat(stopped.at("/leader/postcode").asText()).isEqualTo("N1");
     }
 
     @Test
@@ -158,6 +176,15 @@ class SnapshotBuilderTest {
                 new Sources.JobHealth("raw", "RUNNING", Instant.ofEpochMilli(NOW)),
                 new Sources.JobHealth("aggregation", "RUNNING", Instant.ofEpochMilli(NOW)));
         assertThat(build(genStopped).get("status").asText()).isEqualTo("degraded");
+    }
+
+    @Test
+    void firstUnpublishedMinuteAgesFromItsEndInsteadOfTheLookbackStart() throws Exception {
+        raw(visit(1, "SW19", M0404, 1));
+        assertThat(build(allRunning).path("status").asText()).isEqualTo("degraded");
+        var later = Clock.offset(clock, Duration.ofMinutes(3));
+        var snapshot = new SnapshotBuilder(store, allRunning, counters, later, SnapshotBuilder.Options.defaults()).build();
+        assertThat(snapshot.path("status").asText()).isEqualTo("stale");
     }
 
     @Test

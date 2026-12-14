@@ -1,6 +1,6 @@
 # Pageview architecture
 
-## Target topology
+## Topology
 
 Each environment runs the same three logical jobs at parallelism one with normal slot sharing. The generator writes to the selected stream. Two independent consumers each see every delivery. A stopped aggregation job leaves the archive running.
 
@@ -17,7 +17,7 @@ flowchart LR
     H --> E["Grafana alerts or CloudWatch and SNS"]
 ```
 
-The local cluster gives each job one slot. In EU-1 each job runs in a separate application. The Kafka path uses the same startup check as the managed job. The Kinesis path has passed adapter tests and awaits a managed run.
+Locally the jobs share a three-slot cluster. AWS runs each job in a separate Managed Flink application.
 
 | Module | Responsibility |
 | --- | --- |
@@ -26,46 +26,31 @@ The local cluster gives each job one slot. In EU-1 each job runs in a separate a
 | `pageview-raw-stream` | Original bytes, UTC arrival hours and guarded updates |
 | `pageview-postcode-agg-stream` | Arrival cutoff, event-time windows and sorted output |
 | `pageview-monitoring` | Shared DuckDB queries, HTTP dashboard, watcher and Lambda handlers |
-| `infra` | LocalStack configuration at the root, separate `foundation` and `demo` roots for EU-1 |
+| `infra` | LocalStack at the root and one EU-1 stack under `infra/aws` |
 
 ## Select the stream at deployment
 
-Compose supplies environment variables. Terraform supplies equivalent [Managed Flink runtime properties](https://docs.aws.amazon.com/managed-flink/latest/java/how-properties.html). Normalize both into one validated job configuration. Select a source for each consumer and a sink for the generator at startup using `stream_backend`. Fail before submitting any job on missing, conflicting or unsupported settings.
+`STREAM_BACKEND` selects the source for both readers and the sink for the generator. Compose supplies environment variables. Terraform sets the equivalent [Managed Flink properties](https://docs.aws.amazon.com/managed-flink/latest/java/how-properties.html).
 
-| Configuration | Local profile | AWS profile |
+| Setting | Local | AWS EU-1 |
 | --- | --- | --- |
-| `stream_backend` | `kafka` | `kinesis` |
-| Destination | `kafka:9092`, topic `pageviews`, one partition, `LogAppendTime` | Run-specific stream ARN in `eu-west-1`, `PROVISIONED`, one shard, 24-hour retention |
-| First read | Groups `raw-v1` and `agg-v1`, committed offset or earliest | Two independent polling readers from `TRIM_HORIZON` on a new stream |
-| Resume | Checkpointed partition offsets | Checkpointed shard positions |
-| Identity | `user_id` key, `event_id` header, `record_type` for progress | Proposed partition keys `v1:visit:<uuid>` and `v1:progress`, with no KPL aggregation |
-| Object store | LocalStack endpoint, path style and dummy credentials | Private regional S3 through execution roles, no endpoint override |
+| Stream | Kafka topic `pageviews` with one partition | Provisioned Kinesis stream `pv-eu1-pageviews` with one shard and 24-hour retention |
+| Start | Groups `raw-v1` and `agg-v1` from committed offsets or the earliest record | Independent polling readers from `TRIM_HORIZON` |
+| Arrival time | Kafka `LogAppendTime` | Kinesis `ApproximateArrivalTimestamp` |
+| Resume | Checkpointed offsets | Checkpointed shard positions |
+| Storage | LocalStack S3 with dummy credentials | Private S3 through workload roles |
 
-Keep the original value bytes untouched. A common envelope carries kind, stable ID, payload, arrival time and source position. Validate the transport metadata before applying business rules. Decode progress before counting or archiving. Use one partition or one shard for the ordered writer assumption. Persist full [Kinesis sequence numbers](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_Record.html) as decimal strings and compare numerically **within the same shard**. Never cast to a Java `long` or compare decimal text lexically. Reject cross-stream comparisons. Repartitioning, resharding and changing backends require a separate migration. Start with clean state and a fresh output prefix when switching transports.
+The original JSON stays byte-for-byte intact. Kafka carries `user_id` in the key and `event_id` in a header. Kinesis carries `v1:visit:<UUID>` in the partition key, outside `Data`. Both consumers deduplicate the same ID for an hour. A retry keeps its ID. Two distinct IDs with identical JSON still count twice. If the stream grew to multiple shards, this key would no longer keep all visits from a user on the same shard.
 
-The current local build pins Flink 2.3.1 and Kafka connector `5.1.0-2.3`. Test the Java 17 cloud assembly against the [AWS 2.3.0 runtime](https://docs.aws.amazon.com/managed-flink/latest/java/flink-2-3.html) and [AWS-listed Kinesis source and sink](https://docs.aws.amazon.com/managed-flink/latest/java/how-flink-connectors.html) `6.0.1-2.0`. Share job logic and build tested connector-specific distributions if dependencies conflict. Verify Java compatibility, service loaders, serializer snapshots and AWS SDK isolation before rollout.
+When traffic is quiet the generator sends progress records every second, marked by `record_type=progress` on Kafka and `v1:progress` on Kinesis. These advance stream time without entering counts or files. If the generator stops, the last minute can remain open until traffic resumes.
 
-### One shard, two readers
+## Generation and admission
 
-[Shared polling](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/kinesis/) avoids enhanced fan-out charges. Both consumers share [five GetRecords calls per second per shard](https://docs.aws.amazon.com/streams/latest/dev/service-sizes-and-limits.html). Each synchronous polling client loads `KinesisReadPacing` through the SDK interceptor resource. It spaces attempts by at least 500 ms, including busy reads and retries. Keep connector retry backoff and jitter. Test steady traffic, empty polls and catch-up. Tuning only the empty-read delay cannot bound busy reads. Measure throttles and iterator age. Do not add a third reader for monitoring.
+A [DataGeneratorSource](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/datagen/) runs continuously at the [configured rate](AWS-Deployment.md#inputs). The generator schedules indexes two checkpoint intervals ahead and releases them after a completed checkpoint. Checkpointed timestamps, a saved salt and a seed keep retry IDs and bytes stable.
 
-### Time and ordering
+A fresh generator tests one UTC minute with four distinct on-time visits, one exact duplicate and one late visit. It stores the probe minute separately from the cutoff so a change of grace on restore preserves the original minute. The dashboard excludes this minute from traffic and rankings.
 
-Kafka append time is the current arrival clock. Kinesis [ApproximateArrivalTimestamp](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_GetRecords.html) has no guarantee of accuracy or monotonicity. Use the arrival metadata of each record for admission even when replay occurs much later. Never substitute consumer wall time.
-
-Keep a checkpointed, nondecreasing watermark. Test small backwards jumps and a jump across a UTC hour. A record arriving behind a closed minute cannot reopen it. Report this separately from missing the deadline. For raw, load the affected hour when needed and apply the same guarded append against its stored shard position. Verify the current hour stays intact. Document any bounded reordering allowance separately from the business grace period. Do not promise identical decisions from independently stamped events near a boundary.
-
-## Generator and admission
-
-At one slot the generator queues source indexes and timestamps two checkpoint intervals ahead. It releases only entries covered by a completed checkpoint. Timers drain committed entries and keep progress flowing during quiet intervals. A restart reuses saved times. New indexes use the current clock after recovery. The queue stops the job at 20,000 pending plans if checkpoints stall. The two consumers still deduplicate independently within their configured horizon. A fresh start without state has a new run salt.
-
-Locally and in AWS, the first minute tests the configured cutoff with four distinct visits, one byte-identical duplicate and a fifth distinct visit delivered after cutoff. The generator selects a UTC minute whose deadline is near, accounting for grace. Shared dashboards separate this probe from live totals using the reported probe minute. The regular traffic controls take effect after the probe.
-
-
-- Use [`DataGeneratorSource`](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/datagen/) in streaming mode with `RateLimiterStrategy.perSecond(tps)`, a very large bounded count such as `Long.MAX_VALUE` and parallelism one. The controller ends the demo. The source continues after the startup probe until the operator or controller stops it.
-- For each original visit, choose the late and duplicate flags independently. Use reproducible IDs and payload bytes across retries. Store pending visits, chosen times and flags in checkpointed state. Use processing-time timers to release delayed visits without blocking the source. Duplicate at release with the exact ID, payload and timestamp. Network retries still require consumer deduplication. Keep a progress signal during quiet intervals.
-- Sample a broad, seeded catalogue of [UK postcode districts](https://www.ons.gov.uk/methodology/geography/ukgeographies/postalgeography). A [faker library](https://www.datafaker.net/documentation/getting-started/) can generate candidate postcodes. Normalize case and spaces, extract the outward part and validate its shape and catalogue membership. A regex alone cannot prove allocation. Keep arbitrary postcodes out of metric labels.
-- Supply the [workflow parameters](AWS-Deployment.md#inputs) to the generator and `grace_seconds` to aggregation. Both consumers maintain independent one-hour event-ID deduplication. A new ID with the same payload is a distinct visit. Reject when `arrival_ms >= minute_end_ms + grace_seconds × 1000`. Test the exact millisecond either side. Preserve late visits in raw.
+Regular visits sample a weighted catalogue of UK postcode districts. Late and duplicate flags are independent. Processing-time timers release delayed visits without blocking the source. A duplicate travels with its original. Arrival at or after `minute_end + grace` excludes a visit from the live count but keeps it in the archive.
 
 ## Output layout
 
@@ -81,13 +66,9 @@ An aggregate object contains one row per postcode, sorted by postcode.
 {"postcode":"SW19","window_start":"2026-12-12T10:04:00Z","pageviews":3}
 ```
 
-## Current Kafka processing and recovery
+## Processing and recovery
 
-**Two clocks.** The payload timestamp selects the UTC minute. Kafka's `LogAppendTime` decides whether the
-visit arrived before the deadline, even when Flink reads a backlog after a restart. The generator sends
-a progress record (`record_type=progress`, empty value) every second while quiet. It advances the source
-watermark and is excluded from every count and file. If the producer stops completely, the last minute waits
-for stream time to advance.
+**Two clocks.** The payload timestamp selects the UTC minute. The recorded broker arrival time determines admission, including during replay. [Kinesis arrival times](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_GetRecords.html) can move backwards. A checkpointed watermark keeps closed minutes closed.
 
 **Validation.** Malformed JSON, missing or mistyped fields, and payload times more than
 `FUTURE_SKEW_SECONDS` (60) ahead of the broker are rejected from counting with a reason-coded metric.
@@ -100,12 +81,12 @@ idempotent.
 
 - *minute objects* are created with `If-None-Match: *`. An identical replay is accepted. Different content
   leaves the original in place and raises `minute_publish_conflicts`.
-- *raw hour objects* carry the highest included Kafka offset and a SHA-256 in object metadata. A snapshot with
+- *raw hour objects* carry the highest included source position and a SHA-256 in object metadata. A snapshot with
   a lower offset never replaces a newer one, an equal offset must have equal content, and replacements are
   guarded by `If-Match: <etag>`. When the writer opens an hour whose object already exists, for example after
   a restart without its checkpoint, it seeds its buffer from that object and skips offsets already archived. The
   next snapshot therefore extends the hour and never truncates it.
-- A fresh aggregation job without saved state starts at its committed offsets. Counts for a minute split by
+- On Kafka a fresh aggregation job without saved state starts at its committed offsets. Counts for a minute split by
   that restart can be incomplete. Restore a checkpoint or savepoint for continuity. If a recount of an
   existing minute differs, the original stays in place and the conflict alert fires.
 
@@ -116,9 +97,6 @@ on cancel or crash. Source offsets, dedup state, open minutes, timers and the cu
 together.
 
 ### How the minute window closes
-
-Both jobs run at parallelism one on a single Kafka partition. At fewer than 100,000 visits per day,
-the average rate is under 1.16 visits per second.
 
 1. **Check each visit.** A watermark describes earlier input. For example, a 06:01:57 visit appended at
    06:02:05.156 can reach an open window before the watermark catches up. `MinuteAdmission` checks
@@ -134,5 +112,3 @@ the average rate is under 1.16 visits per second.
    tumbling event-time window. `CountPostcodes` increments one counter per postcode as visits arrive.
    When the watermark closes the minute, Flink passes the map to `ToMinute` for sorting and emits
    one result. Empty minutes produce no file. Flink cleans up the window with zero allowed lateness.
-
-See the [implementation plan](Pageviews-Implementation-Plan.md) for the tests required before enabling the managed path.

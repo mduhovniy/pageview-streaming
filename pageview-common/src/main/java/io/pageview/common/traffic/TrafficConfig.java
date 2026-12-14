@@ -27,7 +27,7 @@ public record TrafficConfig(int tps, double latePercent, int lateDelayMinutes, d
 
     public static final int MAX_TPS = 50;
     public static final int MAX_DELAY_MINUTES = 30;
-    /** Largest expected delayed queue: tps × late share × delay. */
+    /** Largest expected delayed queue: deliveries per second × late share × delay. */
     public static final long MAX_PENDING_DELAYED = 20_000;
 
     public TrafficConfig {
@@ -41,9 +41,9 @@ public record TrafficConfig(int tps, double latePercent, int lateDelayMinutes, d
                     + MAX_DELAY_MINUTES + ", got " + lateDelayMinutes);
         }
         // Fields are assigned after a compact constructor body, so compute from the parameters.
-        long pendingEstimate = pending(tps, latePercent, lateDelayMinutes);
+        long pendingEstimate = pending(tps, latePercent, lateDelayMinutes, duplicatePercent);
         if (pendingEstimate > MAX_PENDING_DELAYED) {
-            throw new IllegalArgumentException("TPS × LATE_PERCENT × LATE_DELAY_MINUTES would hold about "
+            throw new IllegalArgumentException("These traffic settings would hold about "
                     + pendingEstimate + " delayed visits, above the tested " + MAX_PENDING_DELAYED);
         }
     }
@@ -58,11 +58,14 @@ public record TrafficConfig(int tps, double latePercent, int lateDelayMinutes, d
     }
 
     public long expectedPendingDelayed() {
-        return pending(tps, latePercent, lateDelayMinutes);
+        return pending(tps, latePercent, lateDelayMinutes, duplicatePercent);
     }
 
-    private static long pending(int tps, double latePercent, int lateDelayMinutes) {
-        return Math.round(Math.ceil(tps * (latePercent / 100.0) * lateDelayMinutes * 60.0));
+    private static long pending(int tps, double latePercent, int delayMinutes, double duplicatePercent) {
+        BigDecimal lateShare = BigDecimal.valueOf(latePercent).movePointLeft(2);
+        BigDecimal copies = BigDecimal.ONE.add(BigDecimal.valueOf(duplicatePercent).movePointLeft(2));
+        return BigDecimal.valueOf(tps * delayMinutes * 60L).multiply(lateShare).multiply(copies)
+                .setScale(0, java.math.RoundingMode.CEILING).longValueExact();
     }
 
     /** Business deliveries per second including duplicates; progress records come on top. */

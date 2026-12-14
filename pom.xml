@@ -27,10 +27,10 @@
         <flink.kafka.connector.version>5.1.0-2.3</flink.kafka.connector.version>
         <!-- The AWS-listed Kinesis source and sink for the Managed Flink 2.x runtime. -->
         <flink.kinesis.connector.version>6.0.1-2.0</flink.kinesis.connector.version>
-        <kafka.version>4.3.2</kafka.version>
+        <kafka.version>4.4.0</kafka.version>
         <aws.sdk.version>2.60.4</aws.sdk.version>
         <jackson.version>2.23.0</jackson.version>
-        <micrometer.version>1.17.3</micrometer.version>
+        <micrometer.version>1.18.0</micrometer.version>
         <slf4j.version>2.0.20</slf4j.version>
         <log4j.version>2.26.1</log4j.version>
         <duckdb.version>2.0.1.0</duckdb.version>
@@ -206,7 +206,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.6.1</version>
+                    <version>3.7.0</version>
                     <configuration>
                         <excludes>
                             <exclude>**/*IT.java</exclude>
@@ -216,7 +216,7 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-failsafe-plugin</artifactId>
-                    <version>3.6.1</version>
+                    <version>3.7.0</version>
                     <configuration>
                         <skipITs>${skipITs}</skipITs>
                     </configuration>

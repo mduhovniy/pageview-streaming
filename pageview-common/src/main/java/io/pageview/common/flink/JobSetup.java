@@ -1,11 +1,12 @@
 package io.pageview.common.flink;
 
 import io.pageview.common.Settings;
+import org.apache.flink.configuration.DeploymentOptions;
 import org.apache.flink.configuration.ExternalizedCheckpointRetention;
 import org.apache.flink.core.execution.CheckpointingMode;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
-/** Execution settings shared by both jobs. */
+/** Execution settings shared by all three jobs. */
 public final class JobSetup {
 
     private JobSetup() {
@@ -13,6 +14,10 @@ public final class JobSetup {
 
     public static StreamExecutionEnvironment environment(Settings s) {
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        // Managed Flink validates the entire configuration at submission. Keep its runtime policy intact.
+        if (!env.getConfiguration().get(DeploymentOptions.PROGRAM_CONFIG_ENABLED)) {
+            return env;
+        }
         env.setParallelism(1);
         env.setMaxParallelism(s.getInt("max.parallelism", 128));
         long intervalMs = s.getSeconds("checkpoint.interval.seconds", 10).toMillis();

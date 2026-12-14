@@ -76,10 +76,21 @@ run "defaults_build_the_documented_stack" {
     error_message = "raw and aggregation applications"
   }
   assert {
-    condition = alltrue([for a in aws_kinesisanalyticsv2_application.consumer :
-      a.application_configuration[0].flink_application_configuration[0].parallelism_configuration[0].parallelism == 1 &&
-    !a.application_configuration[0].flink_application_configuration[0].parallelism_configuration[0].auto_scaling_enabled])
-    error_message = "parallelism one, autoscaling off"
+    condition = alltrue([
+      for config in [
+        for app in concat(values(aws_kinesisanalyticsv2_application.consumer), [aws_kinesisanalyticsv2_application.generator]) :
+        app.application_configuration[0].flink_application_configuration[0]
+      ] :
+      config.parallelism_configuration[0].configuration_type == "CUSTOM" &&
+      config.parallelism_configuration[0].parallelism == 1 &&
+      config.parallelism_configuration[0].parallelism_per_kpu == 1 &&
+      !config.parallelism_configuration[0].auto_scaling_enabled &&
+      config.checkpoint_configuration[0].configuration_type == "CUSTOM" &&
+      config.checkpoint_configuration[0].checkpointing_enabled &&
+      config.checkpoint_configuration[0].checkpoint_interval == 10000 &&
+      config.checkpoint_configuration[0].min_pause_between_checkpoints == 5000
+    ])
+    error_message = "All three jobs need one slot, no autoscaling and 10 s checkpoints with a 5 s minimum pause."
   }
   assert {
     condition     = one(aws_kinesisanalyticsv2_application.generator.application_configuration[0].environment_properties[0].property_group).property_map["TPS"] == "1"

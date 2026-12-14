@@ -7,7 +7,7 @@ import java.util.UUID;
 
 /**
  * Deterministic synthetic visits. Every choice for visit number {@code index} depends only on the seed, the run
- * salt and the index, so a replay of the same index after a restore yields the same id, district, page, user and
+ * salt and the index, so a replay of the same index after a restore yields the same id, postcode, page, user and
  * anomaly flags. The salt is chosen once per run and kept in state, so a fresh run never reuses ids of an earlier one.
  */
 public final class SyntheticTraffic {
@@ -39,7 +39,7 @@ public final class SyntheticTraffic {
 
     public Planned plan(long salt, long index) {
         SplittableRandom r = new SplittableRandom(mix(config.seed(), index));
-        String postcode = catalogue.skewed(r.nextDouble());
+        String postcode = catalogue.skewedPostcode(r.nextDouble());
         String page = PAGES.get(r.nextInt(PAGES.size()));
         long userId = 1 + r.nextInt(50_000);
         // Independent draws for the two anomalies.

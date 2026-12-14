@@ -65,7 +65,7 @@ class VisitShaperTest {
                 assertThat(parsed.valid()).isTrue();
                 assertThat(parsed.pageview().timestamp()).isEqualTo(NOW / 1000);
                 assertThat(parsed.pageview().userId()).isEqualTo(r.userId);
-                assertThat(PostcodeCatalogue.standard().contains(parsed.pageview().postcode())).isTrue();
+                assertThat(PostcodeCatalogue.standard().postcodes()).contains(parsed.pageview().postcode());
             }
         }
     }

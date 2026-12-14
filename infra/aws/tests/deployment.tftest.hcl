@@ -164,6 +164,15 @@ run "redeploy_replaces_binaries_in_place" {
     )
     error_message = "All runtimes must switch keys together and keep stable application names."
   }
+
+  assert {
+    condition = (
+      output.release.bucket == run.defaults_build_the_documented_stack.release.bucket &&
+      output.release.keys == sort([for name in local.jar_files : "artifacts/124-2/${name}"]) &&
+      length(setintersection(output.release.keys, run.defaults_build_the_documented_stack.release.keys)) == 0
+    )
+    error_message = "A redeploy must replace every JAR under a new prefix in the same workload bucket."
+  }
   assert {
     condition = (alltrue([for key, value in {
       TPS = "4", LATE_PERCENT = "12", DUPLICATE_PERCENT = "7", LATE_DELAY_MINUTES = "3", PROBE_GRACE_SECONDS = "75"
@@ -171,6 +180,16 @@ run "redeploy_replaces_binaries_in_place" {
     one(aws_kinesisanalyticsv2_application.consumer["agg"].application_configuration[0].environment_properties[0].property_group).property_map["GRACE_SECONDS"] == "75")
     error_message = "Traffic controls must reach the generator and the grace period must match aggregation."
   }
+}
+
+run "destroy_placeholder_cannot_publish_a_release" {
+  command = plan
+
+  variables {
+    deployment_id = "0-0"
+  }
+
+  expect_failures = [aws_s3_object.jar]
 }
 
 run "cross_account_boundary_is_rejected" {

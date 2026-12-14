@@ -29,14 +29,16 @@ class SyntheticTrafficTest {
     }
 
     @Test
-    void payloadFollowsTheContractAndUsesCatalogueDistricts() {
+    void emitsFullUkPostcodesWithOneSpaceBetweenOutwardAndInwardCodes() {
         SyntheticTraffic t = traffic(0, 0);
         Set<String> ids = new HashSet<>();
         for (long i = 0; i < 5_000; i++) {
             var p = t.plan(1, i);
             var parsed = PageviewParser.parse(p.value(1_765_533_882L));
             assertThat(parsed.valid()).isTrue();
-            assertThat(PostcodeCatalogue.standard().contains(parsed.pageview().postcode())).isTrue();
+            String postcode = parsed.pageview().postcode();
+            assertThat(postcode).matches("[A-PR-UWYZ][A-HK-Y]?[0-9]{1,2} [0-9][ABDEFGHJLNPQRSTUWXYZ]{2}");
+            assertThat(PostcodeCatalogue.standard().postcodes()).contains(postcode);
             assertThat(ids.add(p.eventId().toString())).isTrue();
         }
     }

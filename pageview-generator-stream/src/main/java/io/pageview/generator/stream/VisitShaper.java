@@ -204,14 +204,8 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
             probeMinuteSeconds = start / 1000L;
             return true;
         }
-        // Older savepoints contain only the signed deadline. Restore those with their original grace.
         if (probeMinuteSeconds == 0) {
-            Long start = probeStart.value();
-            if (start == null) {
-                start = Math.abs(deadline) - 60_000L - probeGrace * 1000L;
-                probeStart.update(start);
-            }
-            probeMinuteSeconds = start / 1000L;
+            probeMinuteSeconds = probeStart.value() / 1000L;
         }
         if (deadline < 0L) {
             return false;

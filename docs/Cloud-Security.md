@@ -2,7 +2,7 @@
 
 ## GitHub access
 
-[CI](../.github/workflows/ci.yml) has read-only repository access. Testcontainers uses the hosted runner's Docker socket. Pull requests and pushes to `main` run no AWS deployment steps.
+[CI](../.github/workflows/ci.yml) has read-only repository access. Pull requests and pushes to `main` run no AWS deployment steps.
 
 Only the repository owner can run [AWS EU-1 Deployment](../.github/workflows/aws.yml) on `main`. Both workflows use a temporary masked Git header and verify the fetched commit. The deployment rejects stale revisions and uses [GitHub OIDC](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws) to assume `pageview-deploy-eu1`. A laptop sign-in, browser session or network change has no effect on the runner's credentials. Keep root credentials, access keys, Terraform plans and state out of GitHub.
 

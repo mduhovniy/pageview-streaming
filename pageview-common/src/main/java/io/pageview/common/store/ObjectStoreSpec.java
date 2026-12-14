@@ -12,7 +12,6 @@ import software.amazon.awssdk.services.s3.S3ClientBuilder;
 
 import java.io.Serializable;
 import java.net.URI;
-import java.nio.file.Path;
 import java.time.Duration;
 
 /**
@@ -20,7 +19,6 @@ import java.time.Duration;
  *
  * <ul>
  *   <li>{@code s3://bucket/optional/prefix/} with optional endpoint override (LocalStack) and path-style access</li>
- *   <li>{@code file:///absolute/dir}</li>
  *   <li>{@code memory://name} for tests</li>
  * </ul>
  */
@@ -48,8 +46,6 @@ public record ObjectStoreSpec(String uri, String endpoint, String region, boolea
                 }
                 return new S3ObjectStore(s3Client(), u.getHost(), prefix);
             }
-            case "file":
-                return new LocalDirObjectStore(Path.of(u));
             case "memory":
                 return InMemoryObjectStore.named(u.getHost());
             default:

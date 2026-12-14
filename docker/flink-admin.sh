@@ -94,10 +94,6 @@ submit() {
     log "$name already running as $id"
     return 0
   fi
-  # Preserve saved-state pointers on volumes created before the generator job acquired the -stream suffix.
-  if [[ "$job" == gen && ! -e "$DATA/jobs/$name" && -d "$DATA/jobs/${name%-stream}" ]]; then
-    mv "$DATA/jobs/${name%-stream}" "$DATA/jobs/$name"
-  fi
   mkdir -p "$DATA/jobs/$name"
   local args=(run -d -m "$JM")
   local rp=""

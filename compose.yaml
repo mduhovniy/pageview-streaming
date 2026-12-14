@@ -110,7 +110,7 @@ services:
     entrypoint: ["/bin/bash", "/opt/pageview/topic-init.sh"]
     environment: *kafka-env
     volumes:
-      - ./docker/kafka/topic-init.sh:/opt/pageview/topic-init.sh:ro
+      - ./docker/topic-init.sh:/opt/pageview/topic-init.sh:ro
     depends_on:
       kafka:
         condition: service_healthy
@@ -269,8 +269,8 @@ services:
     volumes:
       - flink-data:/flink-data
 
-  # Unit and integration tests in a container: docker compose run --rm it
-  # Testcontainers needs the Docker socket, so this one-shot tool mounts it. The source is mounted read-only.
+  # Build and run the tests in a container, as CI does: docker compose run --rm it
+  # The source is mounted read-only and copied before the build.
   it:
     profiles: [tools]
     image: maven:3.10.0-eclipse-temurin-27
@@ -282,15 +282,9 @@ services:
         cd /src
         cp -R --parents pom.xml pageview-*/pom.xml pageview-*/src /build
         cd /build
-        mvn -B -ntp verify -Pit
-    environment:
-      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
-      TESTCONTAINERS_RYUK_DISABLED: "true"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+        mvn -B -ntp verify
     volumes:
       - .:/src:ro
-      - /var/run/docker.sock:/var/run/docker.sock
       - maven-cache:/root/.m2
 
 volumes:

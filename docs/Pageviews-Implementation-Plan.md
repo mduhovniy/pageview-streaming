@@ -6,7 +6,7 @@ The [local pipeline](Local-Deployment.md) runs on Kafka. The [EU-1 deployment](A
 
 | Stage | Status | Acceptance evidence |
 | --- | --- | --- |
-| 1. Preserve event and storage contracts | Passed locally | Six fixture deliveries yield five unique raw visits and four live visits. The original payload bytes and sorted minute rows match the ledger. |
+| 1. Preserve event and storage contracts | Passed locally | The Flink startup probe yields five unique raw visits and four live visits. Local verification compares the original payloads and sorted minute rows byte for byte and recounts them in DuckDB. |
 | 2. Separate transport from counting | Passed locally | Kafka and Kinesis adapters pass the same envelope tests. Mixed settings fail at startup. Verify real shard arrival timestamps and reader lag in stage 6. |
 | 3. Run the generator on Flink | Passed locally | `DataGeneratorSource` drives a single slot. Restore tests cover the pending queue, visit IDs, timestamps, grace period and duplicate bytes. |
 | 4. Share the dashboard | Passed locally | The [DuckDB recount](Monitoring.md) shows live counts, late visits and provisional minutes. Compare aligned UTC windows against Grafana. |

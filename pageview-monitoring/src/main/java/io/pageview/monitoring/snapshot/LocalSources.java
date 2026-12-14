@@ -21,11 +21,11 @@ public final class LocalSources {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
-    /** Flink job name to the dashboard's logical name. */
+    /** The Flink job for each logical name on the dashboard. */
     static final Map<String, String> FLINK_JOBS = Map.of(
-            "pageview-generator", "generator",
-            "pageview-raw-stream", "raw",
-            "pageview-postcode-agg-stream", "aggregation");
+            "generator", "pageview-generator-stream",
+            "raw", "pageview-raw-stream",
+            "aggregation", "pageview-postcode-agg-stream");
 
     private LocalSources() {
     }
@@ -46,16 +46,17 @@ public final class LocalSources {
             JsonNode overview = get(baseUrl.replaceAll("/+$", "") + "/jobs/overview");
             Instant now = Instant.now();
             List<Sources.JobHealth> out = new ArrayList<>();
-            for (var e : List.of("pageview-generator", "pageview-raw-stream", "pageview-postcode-agg-stream")) {
+            for (String name : Sources.JOBS) {
+                String flinkName = FLINK_JOBS.get(name);
                 String state = "ABSENT";
                 long newest = Long.MIN_VALUE;
                 for (JsonNode job : overview.path("jobs")) {
-                    if (e.equals(job.path("name").asText()) && job.path("start-time").asLong() > newest) {
+                    if (flinkName.equals(job.path("name").asText()) && job.path("start-time").asLong() > newest) {
                         newest = job.path("start-time").asLong();
                         state = job.path("state").asText("UNKNOWN");
                     }
                 }
-                out.add(new Sources.JobHealth(FLINK_JOBS.get(e), state, now));
+                out.add(new Sources.JobHealth(name, state, now));
             }
             return out;
         }
@@ -76,7 +77,12 @@ public final class LocalSources {
                     scalar("sum(" + OP + "invalid_records" + AGG + ")"),
                     kafkaLag != null ? kafkaLag : kinesisLag,
                     kafkaLag != null ? "records" : kinesisLag != null ? "ms" : null,
-                    Instant.now());
+                    Instant.now(), probeMinuteSeconds());
+        }
+
+        /** The generator reports zero until it has selected the startup minute. */
+        public Long probeMinuteSeconds() throws Exception {
+            return scalar("max(" + OP + "KinesisAnalytics_ProbeMinute{job_name=\"pageview_generator_stream\"} > 0)");
         }
 
         Long scalar(String promql) throws Exception {

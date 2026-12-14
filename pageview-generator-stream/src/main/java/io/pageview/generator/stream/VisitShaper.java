@@ -177,7 +177,7 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
     }
 
     /**
-     * Reserve the first event minute for the AWS acceptance check. Choose the minute whose cutoff
+     * Reserve the first event minute for the local and AWS acceptance checks. Choose the minute whose cutoff
      * is approaching, even with an hour of grace. A short margin keeps normal sink batching away
      * from the deadline. Heartbeats continue while the job waits for the cutoff.
      */
@@ -215,8 +215,7 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
     }
 
     private OutgoingRecord probeVisit(long start, int ordinal) {
-        // Negative indexes and a separate minute keep the probe outside the live visit sequence.
-        SyntheticTraffic.Planned p = traffic.plan(start, -ordinal);
+        SyntheticTraffic.Planned p = traffic.probeVisit(start, ordinal);
         long ts = Math.floorDiv(start, 1000L);
         return OutgoingRecord.visit(p.eventId().toString(), p.userId(), ts, p.value(ts));
     }

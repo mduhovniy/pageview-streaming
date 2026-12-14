@@ -154,7 +154,7 @@ public final class Watcher {
                 }
                 Path aggPath = DuckChecks.download(agg, tmp, aggKey);
                 long gap = 0;
-                for (DuckChecks.Row r : duck.compareMinute(raws, aggPath, minute / 1000, null)) {
+                for (DuckChecks.Row r : duck.compareMinute(raws, aggPath, minute / 1000)) {
                     gap += r.gap();
                     if (r.gap() < 0) {
                         negativeGaps.increment();
@@ -167,13 +167,7 @@ public final class Watcher {
                 lastGap.set(gap);
             }
         } finally {
-            // Each round downloads fresh snapshots into its own flat directory, also on a failed query.
-            try (var files = Files.newDirectoryStream(tmp)) {
-                for (Path file : files) {
-                    Files.deleteIfExists(file);
-                }
-            }
-            Files.deleteIfExists(tmp);
+            DuckChecks.deleteDownloads(tmp);
         }
         lastRunSeconds.set(Instant.now().getEpochSecond());
     }

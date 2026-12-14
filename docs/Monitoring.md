@@ -98,7 +98,7 @@ Grafana sends mail only to the local Mailpit inbox. **Action needed** gives the 
 
 ```bash
 ALERT_PROFILE=demo docker compose up -d grafana
-scripts/restart-job.sh 75 agg
+docker compose run --rm admin stop agg && sleep 75 && docker compose run --rm admin submit agg
 ```
 
 Watch **Alerting** in Grafana during the stop and after catch-up. The demo profile shortens the rate window to one minute with at least five deliveries. Restore the default with `ALERT_PROFILE=default docker compose up -d grafana`.

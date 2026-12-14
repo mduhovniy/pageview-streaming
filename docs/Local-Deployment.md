@@ -4,10 +4,12 @@ Use Docker with Compose v2 or later. Allow about four CPUs and 8 GB of memory fo
 
 ## Start and verify
 
+In IntelliJ, paste this block into the Terminal at the repository root. The first run downloads images and builds the project. Each `&&` runs the next command only if the previous one succeeded.
+
 ```bash
-docker compose up --build -d --wait
-docker compose run --rm admin status
-docker compose run --rm verify
+docker compose up --build -d --wait &&
+docker compose run --rm -T admin status &&
+docker compose run --rm -T verify
 ```
 
 Compose runs unit tests during the build and provisions the LocalStack bucket with Terraform. The `topic-init` service uses the Kafka CLI to create `pageviews`, enforce `LogAppendTime` and reject a topic with more than one partition. Once setup succeeds, Compose submits the raw and aggregation jobs followed by the generator. Check that all three jobs are running.
@@ -23,6 +25,18 @@ Compose runs unit tests during the build and provisions the LocalStack bucket wi
 
 All host ports bind to loopback. Kafka stays on the Compose network. Treat the Grafana demo login as public knowledge and keep the services off shared interfaces. The one-shot integration test mounts the Docker socket. Review the source before running it.
 
+### If a port is already allocated
+
+The host ports in the table are shared across Compose projects. A second project can have a different network name and still collide with LocalStack on `127.0.0.1:4566`. When startup fails, a later `admin status` may print `Could not resolve host: jobmanager` because the JobManager never started.
+
+```bash
+docker compose ls --all
+docker ps --filter publish=4566 --format 'table {{.Names}}\t{{.Ports}}'
+lsof -nP -iTCP:4566 -sTCP:LISTEN
+```
+
+Substitute the port from the first error. If an earlier demo owns it, export any data you need, then run `docker compose down` from that project's directory with its original project name. Stop the incomplete project the same way and retry the whole block. See [stop or reset](#stop-or-reset) before discarding volumes.
+
 ### Verify the startup minute
 
 On a fresh start the Flink generator reserves one UTC event minute for the same startup check used in AWS. It sends four distinct visits before the cutoff, repeats the first with the same ID and bytes, then sends a fifth distinct visit two seconds after the cutoff. Progress records advance stream time while it waits. Both consumers suppress the duplicate. The archive keeps all five distinct visits and the live count includes four.
@@ -36,8 +50,8 @@ To generate a new probe without discarding existing volumes, export any LocalSta
 ```bash
 docker compose down
 project="pageview-check-$(date +%s)"
-docker compose -p "$project" up --build -d --wait
-docker compose -p "$project" run --rm verify
+docker compose -p "$project" up --build -d --wait &&
+docker compose -p "$project" run --rm -T verify
 docker compose -p "$project" down -v
 ```
 
@@ -45,7 +59,7 @@ docker compose -p "$project" down -v
 
 The generator schedules each visit two checkpoint intervals ahead. With ten-second checkpoints, allow about 20 seconds for the first scheduled delivery plus up to 80 seconds for the startup check before regular traffic begins. Heartbeats continue during warm-up. A checkpoint stores each planned timestamp before delivery, so restoring that checkpoint reproduces the same bytes and ID.
 
-The generator job reads `TPS` (whole visits per second, 1 to 50, default 1), `LATE_PERCENT` (default 0.1), `LATE_DELAY_MINUTES` (whole minutes, 1 to 30, default 2), `DUPLICATE_PERCENT` (default 0.1) and `SEED` (default 1). Percentages are 0 to 100 with at most three decimals. Held-back visits wait in checkpointed state and keep their event time. Duplicates repeat the same `event_id` and bytes. Postcodes come from a curated catalogue of 269 districts with a skewed popularity, so there is a clear leader and a long tail. Invalid combinations, for example over 20,000 expected delayed deliveries including duplicates, stop the job before it is submitted. `GRACE_SECONDS=5` is the aggregation wait.
+The generator job reads `TPS` (whole visits per second, 1 to 50, default 1), `LATE_PERCENT` (default 0.1), `LATE_DELAY_MINUTES` (whole minutes, 1 to 30, default 2), `DUPLICATE_PERCENT` (default 0.1) and `SEED` (default 1). Percentages are 0 to 100 with at most three decimals. Held-back visits wait in checkpointed state and keep their event time. Duplicates repeat the same `event_id` and bytes. Each of 269 districts has a stable, synthetic two-part postcode, such as `EH4 3YE`. A few codes attract more visits, giving the dashboard a clear leader. Invalid combinations, for example over 20,000 expected delayed deliveries including duplicates, stop the job before it is submitted. `GRACE_SECONDS=5` is the aggregation wait.
 
 Traffic settings are read at submission, so stop the generator with a savepoint and resubmit it with new values. Its sequence and pending visits resume from the savepoint.
 
@@ -128,6 +142,6 @@ offset. Shut down Compose before switching off the laptop.
 docker compose run --rm --no-deps -T it
 ```
 
-This builds the Maven modules and runs the unit tests, Kafka Testcontainers and Flink MiniCluster tests on Java 17. It uses the Docker socket and needs no local deployment or AWS account.
+CI uses the Maven container pinned in `compose.yaml` to run unit tests, Kafka Testcontainers and Flink MiniCluster tests. The build targets Java 17. It needs the Docker socket and runs independently of the local stack and AWS.
 
 Run `docker compose run --rm verify` against a running stack for the startup check. See [monitoring](Monitoring.md) for SQL and alert examples, or [AWS deployment](AWS-Deployment.md) for the managed stack.

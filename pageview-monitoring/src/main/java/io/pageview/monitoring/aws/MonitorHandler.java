@@ -11,9 +11,8 @@ import java.time.Clock;
 import java.util.Map;
 
 /**
- * Monitor function: runs on S3 object notifications for {@code raw/} and {@code agg/} and on a fallback schedule.
- * The event body is ignored; every invocation recomputes the snapshot from the objects, so duplicate or reordered
- * notifications are harmless. Reserved concurrency 1 serializes runs; the publisher's ETag guard covers the rest.
+ * S3 notifications for {@code raw/} and {@code agg/} and a fallback schedule trigger a fresh recount.
+ * The publisher checks the ETag so overlapping invocations cannot overwrite a newer snapshot.
  *
  * <p>Handler: {@code io.pageview.monitoring.aws.MonitorHandler::handleRequest}.
  */

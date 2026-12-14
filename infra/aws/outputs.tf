@@ -3,6 +3,14 @@ output "dashboard_url" {
   value       = aws_apigatewayv2_stage.dashboard.invoke_url
 }
 
+output "release" {
+  description = "S3 objects expected after Terraform replaces the previous deployment."
+  value = {
+    bucket = module.storage.bucket_name
+    keys   = sort([for jar in aws_s3_object.jar : jar.key])
+  }
+}
+
 output "applications" {
   value = local.app_names
 }

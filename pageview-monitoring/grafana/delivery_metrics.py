@@ -31,5 +31,5 @@ def consumer_lag(by="job_name"):
 
 
 def postcode_views(window="$__range"):
-    """Published live pageviews per catalogue district over the window. Labels are bounded by the catalogue."""
+    """Published live pageviews per full postcode over the window. Labels are bounded by the catalogue."""
     return f'round(sum by (postcode) (increase({OP}postcode_pageviews{{{AGG}}}[{window}])))'

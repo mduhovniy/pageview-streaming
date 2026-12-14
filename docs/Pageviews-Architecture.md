@@ -17,7 +17,9 @@ flowchart LR
     H --> E["Grafana alerts or CloudWatch and SNS"]
 ```
 
-Locally the jobs share a three-slot cluster. AWS runs each job in a separate Managed Flink application.
+Locally the jobs share a three-slot Flink cluster. On [AWS EU-1](AWS-Deployment.md), the manual workflow builds from `main` and applies a single Terraform stack. The two single-slot Managed Flink readers consume one Kinesis shard. Terraform creates the generator last, after the readers and monitoring resources. A running generator continues until stopped or destroyed.
+
+Each release has three Flink JARs and one ARM64 Lambda JAR shared by the DuckDB monitor and the read-only HTTP handler. [Redeployment](AWS-Deployment.md#update-or-destroy) rotates the keys without replacing the data bucket. A separate versioned S3 bucket holds Terraform state across runs and destroys.
 
 | Module | Responsibility |
 | --- | --- |
@@ -50,7 +52,11 @@ A [DataGeneratorSource](https://nightlies.apache.org/flink/flink-docs-release-2.
 
 A fresh generator tests one UTC minute with four distinct on-time visits, one exact duplicate and one late visit. It stores the probe minute separately from the cutoff so a change of grace on restore preserves the original minute. The dashboard excludes this minute from traffic and rankings.
 
-Regular visits sample a weighted catalogue of UK postcode districts. Late and duplicate flags are independent. Processing-time timers release delayed visits without blocking the source. A duplicate travels with its original. Arrival at or after `minute_end + grace` excludes a visit from the live count but keeps it in the archive.
+Both the startup check and regular visits draw from 269 synthetic [UK-format postcodes](https://www.mrs.org.uk/pdf/postcodeformat.pdf). Each curated district has a deterministic inward code of one digit and two letters. A skewed draw preserves the district popularity and repeatable output. The result has the expected shape, with no claim that it identifies a deliverable address.
+
+The archive preserves the full postcode and the aggregation uses it as the grouping key. For example, `EH4 3YE` and `EH4 3YF` count separately if supplied. Only the local Prometheus label uses a bounded set of known postcodes plus `other`.
+
+Late and duplicate flags are independent. Processing-time timers release delayed visits without blocking the source. A duplicate travels with its original. Arrival at or after `minute_end + grace` excludes a visit from the live count but keeps it in the archive.
 
 ## Output layout
 
@@ -62,8 +68,8 @@ agg/year=2026/day=12-12/hour=10/minute-04.ndjson    one object per populated UTC
 An aggregate object contains one row per postcode, sorted by postcode.
 
 ```json
-{"postcode":"EC2","window_start":"2026-12-12T10:04:00Z","pageviews":1}
-{"postcode":"SW19","window_start":"2026-12-12T10:04:00Z","pageviews":3}
+{"postcode":"EH4 3YE","window_start":"2026-12-12T10:04:00Z","pageviews":1}
+{"postcode":"LE5 8FZ","window_start":"2026-12-12T10:04:00Z","pageviews":3}
 ```
 
 ## Processing and recovery

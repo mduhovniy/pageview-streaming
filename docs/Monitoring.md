@@ -9,11 +9,13 @@ Start with the [local deployment](Local-Deployment.md). Use live metrics to see 
 | Where | What it shows |
 | --- | --- |
 | [Dashboard](http://localhost:8082) | The shared read-only page: latest published UTC minute, observed visits per second, raw recount, live counts and the gap over the last ten minutes, the leading postcode with its share, the top ten postcodes, duplicate, late and invalid counts, consumer lag, job states and a per-minute table. It refreshes every 15 seconds. |
-| [Grafana](http://localhost:3000) | **Pipeline** opens with **Leader postcode**, a circular gauge with the top district and its total, and **Top 10 postcodes**, ranked bars. Both sum published live pageviews over the time range selected in the dashboard. Below them are job health, aggregation outcomes and the raw archive. **Generator** shows the requested rate and anomaly settings, produced records, delayed visits pending in state and sink errors. |
+| [Grafana](http://localhost:3000) | **Pipeline** opens with **Leader postcode**, a circular gauge with the leading postcode and its total, and **Top 10 postcodes**, ranked bars. Both sum published live pageviews over the time range selected in the dashboard. Below them are job health, aggregation outcomes and the raw archive. **Generator** shows the requested rate and anomaly settings, produced records, delayed visits pending in state and sink errors. |
 | [Mailpit](http://localhost:8025) | Alert mail from Grafana: firing and resolved. SMTP stays on the Compose network. |
 | [Prometheus](http://localhost:9090) | Flink metrics of all three jobs and the watcher's gauges. |
 
-The postcode panels read `postcode_pageviews`, a per-district counter the aggregation job increases when it first publishes a minute object. A replayed minute is not counted twice. Labels are limited to the 269 catalogue districts plus `other`, so arbitrary payload text never becomes a label. The panels use `topk(N, sum by (postcode) (increase(...[$__range])))`. The counter starts at zero when the aggregation job restarts. `increase` absorbs that, but the totals are approximate around a restart. The dashboard's DuckDB numbers are exact.
+The aggregation job increments `postcode_pageviews` once when it creates a minute object. Replaying an existing object adds nothing. The metric has 269 full postcode labels and a fallback, `other`. [Flink's Prometheus reporter](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/metric_reporters/#prometheus) exports spaces as underscores. A scrape rule turns `EH4_3YE` back into `EH4 3YE` on the postcode label only.
+
+The Grafana panels use `topk(N, sum by (postcode) (increase(...[$__range])))`. Prometheus estimates increases between scrapes and accounts for counter resets. DuckDB sums the stored minute rows exactly. The snapshot keeps the field name `top_districts` for clients and returns the full `postcode` on each row.
 
 ```bash
 docker compose run --rm verify
@@ -47,14 +49,14 @@ Use **Last 10 minutes** in Grafana for the default [DuckDB view](http://localhos
 | Display | Meaning |
 | --- | --- |
 | Lookback | The preceding ten complete UTC event minutes by default. At 22:49:31 this includes 22:39:00 through 22:48:59. With long delays or grace the dashboard expands this range to the larger of the configured history, delay plus five minutes, or rounded-up grace plus five minutes. |
-| Leader and top ten | Sum of published live counts by district over that range. A rank can change as whole minutes enter and leave. Grafana initially uses 30 minutes and queries Prometheus counter increases over the selected duration. |
+| Leader and top ten | Sum of published live counts by full postcode over that range. A rank can change as whole minutes enter and leave. Grafana initially uses 30 minutes and queries Prometheus counter increases over the selected duration. |
 | Raw | DuckDB recount of unique archived visits grouped by the original event minute. The files themselves are partitioned by arrival hour. |
 | Live | Counts in final minute objects. Flink admits a visit only if it arrived before the UTC minute end plus grace. |
 | Gap | For published minutes, add raw minus live. Open and missing minutes have no final live count, so the displayed gap can differ from subtracting the two headline totals. Inspect the minute table for missing output. |
 | Provisional | Live counts are final. The raw recount may still grow. The label stays until cutoff plus the configured delay and one extra minute. With defaults, 22:40 closes at 22:41:05 and the label clears on the first refresh after 22:44:05. Later arrivals can still be recounted. |
 | Consumer lag | A separate measurement of unread backlog in records locally or iterator age in milliseconds in AWS. Zero lag and a positive historical gap can coexist. |
 
-At 1 TPS a complete ten-minute window usually has 600 visits. A 0.1% delay rate means **0.6 delayed visits on average**, with variation across windows. For example, one local window had 600 raw and 597 live. Three visits arrived 120 seconds after their event timestamps, outside the five-second grace period. One duplicate was removed from both outputs. For the same end time a district had 36 visits over ten minutes and 117 over thirty. The Grafana query and DuckDB recount matched when both used the same interval.
+At 1 TPS a complete ten-minute window usually has 600 visits. A 0.1% delay rate means **0.6 delayed visits on average**, with variation across windows. For example, one local window had 600 raw and 597 live. Three visits arrived 120 seconds after their event timestamps, outside the five-second grace period. One duplicate was removed from both outputs. A postcode can lead with 36 visits over ten minutes and more than 100 over thirty. Compare the same postcode over the same UTC minutes after the snapshot refreshes.
 
 The local watcher rebuilds the snapshot every 15 seconds. The page fetches it every 15 seconds. These two waits can add nearly 30 seconds after publication. Grafana refreshes every five seconds and its Prometheus query can differ slightly near a scrape boundary or restart. AWS uses S3 notifications plus a one-minute scheduled refresh. CloudWatch samples can take longer. Check the generated and sampled times before treating a discrepancy as a fault.
 
@@ -121,8 +123,10 @@ backwards broker clock if it rises. The rate covers five minutes and can swing w
 
 ## Shared dashboard in AWS
 
-Open the public HTTPS link in the deployment summary. The page fetches `GET /snapshot` every 15 seconds. The monitor runs the same DuckDB queries on S3 notifications for `raw/` and `agg/`, plus a one-minute schedule. It writes `monitor/latest.json` outside the trigger prefixes. Check the sample time if the page appears behind.
+After [deployment](AWS-Deployment.md#deploy), check the two links in the run summary. The dashboard shows the top ten and minute table. The JSON snapshot exposes `generated_at`, `jobs`, `probe`, `totals` and `top_districts`. For a fresh generator allow the late startup visit and the next CloudWatch sample to arrive before checking for 5 raw and 4 live. A restored generator can resume beyond the startup minute.
 
-The monitor and the read-only dashboard use the same Java 17 Lambda package with different IAM roles. The build includes only the Linux ARM64 DuckDB native library and checks the unpacked size before deployment. Grafana, Prometheus and Mailpit run locally.
+The page fetches `GET /snapshot` every 15 seconds. The monitor runs the same DuckDB queries on S3 notifications for `raw/` and `agg/`, plus a one-minute schedule. It writes `monitor/latest.json` outside the trigger prefixes. Check the sample time if the page appears behind.
 
-CloudWatch sends seven alarms to the confirmed SNS topic. They cover each of the three applications, monitor errors, missing monitor invocations, overdue minutes and Kinesis iterator age. A deliberate stop can trigger an alarm. Follow the [stop and restore drill](AWS-Deployment.md#stop-and-restore-one-job) and check the next stored minute after recovery.
+The monitor and the read-only dashboard use the same Java 17 Lambda package with different IAM roles. The build includes only the Linux ARM64 DuckDB native library and checks the [unpacked size limit](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) before deployment. Grafana, Prometheus and Mailpit run locally.
+
+CloudWatch sends seven alarms to the confirmed SNS topic. They cover each of the three applications, monitor errors, missing monitor invocations, overdue minutes and Kinesis iterator age. A deliberate stop can trigger a job alarm after two minutes of missing uptime. Stopping all three jobs leaves the scheduled monitor and API active until destroy. Follow the [stop and restore drill](AWS-Deployment.md#stop-and-restore-one-job) and check the next stored minute after recovery.

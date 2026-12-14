@@ -24,7 +24,7 @@ def stat(title, expr, x, y, w=4, h=4, unit="short", desc="", thresholds=None, de
             "targets": [{"datasource": DS, "expr": expr, "refId": "A", "instant": True}]}
 
 def leader_gauge(title, x, y, w=8, h=9, desc=""):
-    """Circular gauge: the leading district's total, with the arc showing its share of all published views."""
+    """Circular gauge: the leading postcode's total, with the arc showing its share of all published views."""
     return {"type": "gauge", "title": title, "description": desc, "datasource": DS,
             "gridPos": {"x": x, "y": y, "w": w, "h": h},
             "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "min": 0,
@@ -38,14 +38,14 @@ def leader_gauge(title, x, y, w=8, h=9, desc=""):
             "targets": [
                 {"datasource": DS, "expr": f"topk(1, {postcode_views()})", "legendFormat": "{{postcode}}",
                  "refId": "A", "instant": True},
-                {"datasource": DS, "expr": f"sum({postcode_views()})", "legendFormat": "all districts",
+                {"datasource": DS, "expr": f"sum({postcode_views()})", "legendFormat": "all postcodes",
                  "refId": "B", "instant": True}],
             "transformations": [{"id": "configFromData", "options": {
                 "configRefId": "B", "applyTo": {"id": "byFrameRefID", "options": "A"},
-                "mappings": [{"fieldName": "all districts", "handlerKey": "max"}]}}]}
+                "mappings": [{"fieldName": "all postcodes", "handlerKey": "max"}]}}]}
 
 def top_bars(title, x, y, w=16, h=9, desc=""):
-    """Horizontal bars of the ten largest district totals, sorted descending."""
+    """Horizontal bars of the ten largest postcode totals, sorted descending."""
     return {"type": "barchart", "title": title, "description": desc, "datasource": DS,
             "gridPos": {"x": x, "y": y, "w": w, "h": h},
             "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "color": {"mode": "palette-classic"},
@@ -55,7 +55,7 @@ def top_bars(title, x, y, w=16, h=9, desc=""):
                         "groupWidth": 0.8, "barWidth": 0.9,
                         "legend": {"showLegend": False, "displayMode": "list", "placement": "bottom"},
                         "tooltip": {"mode": "single"}, "xTickLabelRotation": 0},
-            # One instant series per district becomes one row per district, then sorted by its sum.
+            # One instant series per postcode becomes one row per postcode, then sorted by its sum.
             "targets": [{"datasource": DS, "expr": f"topk(10, {postcode_views()})", "legendFormat": "{{postcode}}",
                          "refId": "A", "instant": True}],
             "transformations": [
@@ -106,10 +106,10 @@ gen = [
 pipe = [
     row("Postcodes in the selected time range", 0),
     leader_gauge("Leader postcode", 0, 1,
-                 desc="District with the most published live pageviews in the dashboard time range. The number is its "
-                      "total; the arc shows its share of all districts."),
+                 desc="Postcode with the most published live pageviews in the dashboard time range. The number is its "
+                      "total. The arc shows its share of all postcodes."),
     top_bars("Top 10 postcodes", 8, 1,
-             desc="Published live pageviews per district, summed over the dashboard time range. Counted once when a "
+             desc="Published live pageviews per postcode, summed over the dashboard time range. Counted once when a "
                   "minute object is first written, so replays are not double counted. Late visits are excluded."),
     row("Jobs", 10),
     stat("Generator uptime", f'flink_jobmanager_job_uptime{{{GEN}}} / 1000 or on() vector(0)', 0, 11, w=3, unit="s",

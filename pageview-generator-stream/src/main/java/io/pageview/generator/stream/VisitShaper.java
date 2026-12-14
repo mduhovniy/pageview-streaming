@@ -28,7 +28,7 @@ import java.util.List;
  * Turns the rate-limited sequence numbers into visits, delayed visits, duplicates and progress records.
  *
  * <ul>
- *   <li>Each index becomes a visit at its checkpointed time. Its id, district, page, user and anomaly flags
+ *   <li>Each index becomes a visit at its checkpointed time. Its id, postcode, page, user and anomaly flags
  *       depend only on the seed, the run salt (kept in state) and the index.</li>
  *   <li>A late visit is held in checkpointed state and released by a processing-time timer at its visit time plus
  *       {@code LATE_DELAY_MINUTES}, with its original timestamp. The source is never blocked.</li>

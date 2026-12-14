@@ -6,6 +6,12 @@ scrape_configs:
   - job_name: flink
     static_configs:
       - targets: ["jobmanager:9249", "taskmanager:9249"]
+    # Flink escapes the space as an underscore. Keep its other labels, including job_name, unchanged.
+    metric_relabel_configs:
+      - source_labels: [postcode]
+        regex: '([A-Z]{1,2}[0-9]{1,2})_([0-9][A-Z]{2})'
+        target_label: postcode
+        replacement: '$1 $2'
 
   - job_name: duckdb-watch
     metrics_path: /metrics

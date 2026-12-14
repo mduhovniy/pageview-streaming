@@ -40,7 +40,7 @@ CMD ["verify"]
 FROM ${FLINK_IMAGE} AS flink
 COPY --from=build --chown=flink:flink /out/pageview-generator-stream.jar /out/pageview-raw-stream.jar \
      /out/pageview-postcode-agg-stream.jar /opt/flink/usrlib/
-COPY --chown=flink:flink docker/flink/flink-admin.sh /opt/pageview/
+COPY --chown=flink:flink docker/flink-admin.sh /opt/pageview/
 USER root
 RUN chmod 0755 /opt/pageview/flink-admin.sh \
  && mkdir -p /flink-data/checkpoints /flink-data/savepoints /flink-data/jobs \

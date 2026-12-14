@@ -34,7 +34,7 @@ One Terraform apply deploys the three Managed Flink applications, one Kinesis sh
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| CI | Pull request or push to `main` | Build and test in Docker with Kafka Testcontainers and Flink MiniCluster |
+| CI | Pull request or push to `main` | Build and run the unit tests in Docker |
 | AWS EU-1 Deployment | Owner dispatch on `main` | Deploy or destroy the single stack |
 | Dependabot Updates | Weekly | Propose grouped dependency updates for review |
 

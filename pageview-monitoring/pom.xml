@@ -57,6 +57,11 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
                 <executions>
+                    <!-- Not a Flink job: skip the inherited job JAR execution. -->
+                    <execution>
+                        <id>flink-job</id>
+                        <phase>none</phase>
+                    </execution>
                     <!-- Lambda package (arm64): one DuckDB native instead of four keeps it under the unzipped limit. -->
                     <execution>
                         <id>lambda</id>

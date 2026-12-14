@@ -44,13 +44,8 @@ public final class GeneratorJob {
         env.execute(s.get("job.name", JOB_NAME));
     }
 
-    public static DataStream<OutgoingRecord> build(StreamExecutionEnvironment env, TrafficConfig traffic,
-                                                   Sink<OutgoingRecord> sink) {
-        return build(env, traffic, sink, -1);
-    }
-
-    private static DataStream<OutgoingRecord> build(StreamExecutionEnvironment env, TrafficConfig traffic,
-                                                    Sink<OutgoingRecord> sink, int probeGrace) {
+    private static void build(StreamExecutionEnvironment env, TrafficConfig traffic,
+                              Sink<OutgoingRecord> sink, int probeGrace) {
         var checkpoints = env.getCheckpointConfig();
         long lead = checkpoints.isCheckpointingEnabled() ? 2 * checkpoints.getCheckpointInterval() : 0L;
         DataGeneratorSource<Long> source = new DataGeneratorSource<>(
@@ -65,6 +60,5 @@ public final class GeneratorJob {
                 .process(new VisitShaper(traffic, probeGrace, lead))
                 .uid("visit-shaper").name("Delays, duplicates and progress").setParallelism(1);
         records.sinkTo(sink).uid("pageview-sink").name("Pageview sink").setParallelism(1);
-        return records;
     }
 }

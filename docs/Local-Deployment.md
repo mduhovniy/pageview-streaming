@@ -23,7 +23,7 @@ Compose runs unit tests during the build and provisions the LocalStack bucket wi
 | [Prometheus](http://localhost:9090) | Scrape targets and counters |
 | [LocalStack](http://localhost:4566/_localstack/health) | S3 health, using dummy credentials |
 
-All host ports bind to loopback. Kafka stays on the Compose network. Treat the Grafana demo login as public knowledge and keep the services off shared interfaces. The one-shot integration test mounts the Docker socket. Review the source before running it.
+All host ports bind to loopback. Kafka stays on the Compose network. Treat the Grafana demo login as public knowledge and keep the services off shared interfaces.
 
 ### If a port is already allocated
 
@@ -106,13 +106,15 @@ The current raw object refreshes about every 15 seconds when data changes. A min
 
 ## Stop and restore a consumer
 
-The optional drill uses Bash, `curl` and `jq` on the host. Start with all three jobs running. It reads the Flink and Prometheus APIs on loopback unless `FLINK_REST_URL` or `PROMETHEUS_URL` is set. Use `agg` to pause aggregation or `raw` to pause the archive. Expect raw to keep publishing while aggregation stops with a savepoint. After restore, check that the lag falls, missing populated minutes appear and the peer's job ID stays unchanged.
+Start with all three jobs running. Stop the aggregation with a savepoint, wait a minute or two, then resubmit it. Raw keeps publishing meanwhile. After the restore, check in Grafana that the lag falls, the missing minutes appear and the other jobs kept their IDs.
 
 ```bash
-scripts/restart-job.sh 75 agg
+docker compose run --rm admin stop agg
+sleep 75
+docker compose run --rm admin submit agg
 ```
 
-For individual operations, choose one command at a time. Use `submit` after `stop`. `cancel` falls back to checkpoints. **`fresh` discards the job's saved state** and can leave a partial minute. Reserve it for intentional resets.
+Run one command at a time. Use `submit` after `stop`. `cancel` falls back to checkpoints. **`fresh` discards the job's saved state** and can leave a partial minute. Reserve it for intentional resets.
 
 ```bash
 docker compose run --rm admin status
@@ -142,6 +144,6 @@ offset. Shut down Compose before switching off the laptop.
 docker compose run --rm --no-deps -T it
 ```
 
-CI uses the Maven container pinned in `compose.yaml` to run unit tests, Kafka Testcontainers and Flink MiniCluster tests. The build targets Java 17. It needs the Docker socket and runs independently of the local stack and AWS.
+CI uses the Maven container pinned in `compose.yaml` to build the project and run the unit tests, including the Flink operator and pipeline tests. The build targets Java 17 and runs independently of the local stack and AWS.
 
 Run `docker compose run --rm verify` against a running stack for the startup check. See [monitoring](Monitoring.md) for SQL and alert examples, or [AWS deployment](AWS-Deployment.md) for the managed stack.

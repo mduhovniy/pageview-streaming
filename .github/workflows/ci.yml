@@ -33,5 +33,5 @@ jobs:
           unset AUTH_HEADER READ_TOKEN auth
           git switch --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Run Maven verify with Kafka Testcontainers and Flink MiniCluster
+      - name: Build and run the unit tests
         run: docker compose run --rm --no-deps -T it

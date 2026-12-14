@@ -51,8 +51,6 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
     private transient ValueState<Long> activeHour;
     private transient ValueState<String> positionStream;
     private transient ValueState<String> maxSequence;
-    /** Kafka offset state written before the transport adapters; migrated on first use, then cleared. */
-    private transient ValueState<Long> legacyMaxOffset;
     private transient ValueState<Long> records;
     private transient ValueState<Long> dirtySince;
 
@@ -81,7 +79,6 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
         activeHour = rc.getState(new ValueStateDescriptor<>("active-hour", Types.LONG));
         positionStream = rc.getState(new ValueStateDescriptor<>("position-stream", Types.STRING));
         maxSequence = rc.getState(new ValueStateDescriptor<>("max-sequence", Types.STRING));
-        legacyMaxOffset = rc.getState(new ValueStateDescriptor<>("max-offset", Types.LONG));
         records = rc.getState(new ValueStateDescriptor<>("records", Types.LONG));
         dirtySince = rc.getState(new ValueStateDescriptor<>("dirty-since", Types.LONG));
         var g = rc.getMetricGroup();
@@ -122,9 +119,9 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
         if (active == null) {
             activeHour.update(hour);
             ctx.timerService().registerEventTimeTimer(hour + OutputLayout.HOUR_MS);
-            seedFromExistingObject(hour, position.stream());
+            seedFromExistingObject(hour);
         }
-        Optional<SourcePosition> archivedUpTo = archivedPosition(position.stream());
+        Optional<SourcePosition> archivedUpTo = archivedPosition();
         // Throws on a different stream: switching transports needs clean state and a fresh output prefix.
         if (archivedUpTo.isPresent() && !position.isAfter(archivedUpTo.get())) {
             // Already in the hour object we seeded from (a restart without this job's state).
@@ -145,16 +142,7 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
         }
     }
 
-    private Optional<SourcePosition> archivedPosition(String stream) throws Exception {
-        Long legacy = legacyMaxOffset.value();
-        if (legacy != null) {
-            // Restored from a savepoint taken before the adapters: a Kafka offset of this job's own partition.
-            legacyMaxOffset.clear();
-            if (maxSequence.value() == null && stream.startsWith("kafka:")) {
-                positionStream.update(stream);
-                maxSequence.update(Long.toString(legacy));
-            }
-        }
+    private Optional<SourcePosition> archivedPosition() throws Exception {
         String seq = maxSequence.value();
         return seq == null ? Optional.empty() : Optional.of(new SourcePosition(positionStream.value(), seq));
     }
@@ -186,7 +174,7 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
                 continue;
             }
             ObjectStore.StoredObject obj = existing.get();
-            Optional<SourcePosition> stored = Publishers.storedPosition(obj.info().metadata(), position.stream());
+            Optional<SourcePosition> stored = Publishers.storedPosition(obj.info().metadata());
             if (stored.isPresent() && !position.isAfter(stored.get())) {
                 alreadyArchived.inc();
                 return;
@@ -232,7 +220,7 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
      * buffer, so the next snapshot extends the object rather than replacing it. Single partition or shard: its
      * positions order the whole stream.
      */
-    private void seedFromExistingObject(long hour, String stream) throws Exception {
+    private void seedFromExistingObject(long hour) throws Exception {
         String key = OutputLayout.rawHourKey(hour);
         var existing = store.get(key);
         if (existing.isEmpty() || existing.get().body().length == 0) {
@@ -244,8 +232,7 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
         }
         var meta = existing.get().info().metadata();
         lines.add(body);
-        Optional<SourcePosition> stored = Publishers.storedPosition(meta, stream);
-        legacyMaxOffset.clear();
+        Optional<SourcePosition> stored = Publishers.storedPosition(meta);
         if (stored.isPresent()) {
             positionStream.update(stored.get().stream());
             maxSequence.update(stored.get().sequence());
@@ -272,7 +259,6 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
         activeHour.clear();
         positionStream.clear();
         maxSequence.clear();
-        legacyMaxOffset.clear();
         records.clear();
         dirtySince.clear();
         dirtySinceMirror = 0;

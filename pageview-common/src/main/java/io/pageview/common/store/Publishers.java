@@ -17,8 +17,6 @@ public final class Publishers {
     public static final String META_SOURCE = "source";
     /** Highest included position in that stream, as a decimal string of any width. */
     public static final String META_MAX_SEQUENCE = "max-sequence";
-    /** Legacy Kafka-only metadata written before the transport adapters. Read, never written. */
-    public static final String META_MAX_OFFSET = "max-offset";
     public static final String META_RECORDS = "records";
 
     private static final int MAX_ATTEMPTS = 5;
@@ -82,7 +80,7 @@ public final class Publishers {
                 continue;
             }
             ObjectStore.ObjectInfo info = existing.get();
-            Optional<SourcePosition> stored = storedPosition(info.metadata(), maxPosition.stream());
+            Optional<SourcePosition> stored = storedPosition(info.metadata());
             int order;
             try {
                 order = stored.map(p -> p.compareTo(maxPosition)).orElse(-1);
@@ -105,37 +103,14 @@ public final class Publishers {
         throw new IllegalStateException("Could not publish " + key + " after " + MAX_ATTEMPTS + " conditional attempts");
     }
 
-    /**
-     * Position recorded on an existing snapshot. A legacy object with only {@code max-offset} is a Kafka partition;
-     * it is read as belonging to {@code expectedStream} only when that stream is Kafka, otherwise as a foreign
-     * stream so the comparison fails. Missing or unreadable metadata yields empty (treated as oldest).
-     */
-    public static Optional<SourcePosition> storedPosition(Map<String, String> metadata, String expectedStream) {
-        String source = metadata.get(META_SOURCE);
-        String sequence = metadata.get(META_MAX_SEQUENCE);
+    /** Position recorded on an existing snapshot. Missing or unreadable metadata yields empty (treated as oldest). */
+    public static Optional<SourcePosition> storedPosition(Map<String, String> metadata) {
         try {
-            if (source != null && sequence != null) {
-                return Optional.of(new SourcePosition(source, sequence));
-            }
-            long legacy = parseOffset(metadata.get(META_MAX_OFFSET));
-            if (legacy >= 0) {
-                String stream = expectedStream.startsWith("kafka:") ? expectedStream : "kafka:legacy";
-                return Optional.of(new SourcePosition(stream, Long.toString(legacy)));
-            }
+            String source = metadata.get(META_SOURCE);
+            String sequence = metadata.get(META_MAX_SEQUENCE);
+            return source == null || sequence == null ? Optional.empty() : Optional.of(new SourcePosition(source, sequence));
         } catch (IllegalArgumentException e) {
             return Optional.empty();
-        }
-        return Optional.empty();
-    }
-
-    private static long parseOffset(String value) {
-        if (value == null) {
-            return Long.MIN_VALUE;
-        }
-        try {
-            return Long.parseLong(value);
-        } catch (NumberFormatException e) {
-            return Long.MIN_VALUE;
         }
     }
 }

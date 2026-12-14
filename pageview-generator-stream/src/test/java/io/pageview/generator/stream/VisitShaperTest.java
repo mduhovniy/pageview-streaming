@@ -168,6 +168,27 @@ class VisitShaperTest {
     }
 
     @Test
+    void changingGraceOnRestoreDoesNotMoveTheProbeToAnotherMinute() throws Exception {
+        long start = Instant.parse("2026-12-12T10:00:00Z").toEpochMilli();
+        OperatorSubtaskState checkpoint;
+        try (var h = harness(config(0, 0), null, 5)) {
+            h.setProcessingTime(start + 10_000L);
+            h.processElement(0L, 0);
+            assertThat(visits(h)).hasSize(5);
+            checkpoint = h.snapshot(1, start + 11_000L);
+        }
+        try (var h = harness(config(0, 0), checkpoint, 75)) {
+            h.setProcessingTime(start + 67_000L);
+            h.processElement(1L, 0);
+            assertThat(visits(h)).isEmpty();
+            h.setProcessingTime(start + 137_000L);
+            h.processElement(2L, 0);
+            assertThat(visits(h)).extracting(visit -> visit.timestampSeconds)
+                    .containsExactly(start / 1000, start / 1000 + 137);
+        }
+    }
+
+    @Test
     void onlyDurableTimestampsReachTheSinkAndReplayBytesSurviveDowntime() throws Exception {
         OperatorSubtaskState saved;
         OutgoingRecord original;

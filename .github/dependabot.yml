@@ -37,20 +37,10 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
   - package-ecosystem: "terraform"
-    directories: ["/infra", "/infra/demo", "/infra/foundation"]
+    directories: ["/infra", "/infra/aws"]
     schedule: { interval: weekly }
     groups:
       providers:
-        patterns: ["*"]
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-
-  - package-ecosystem: "pip"
-    directory: "/infra/foundation/controller"
-    schedule: { interval: weekly }
-    groups:
-      controller:
         patterns: ["*"]
     ignore:
       - dependency-name: "*"

@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -40,7 +41,7 @@ public final class SnapshotBuilder {
                           Duration staleAfter, int topDistricts) {
         public static Options forPipeline(int lookback, int grace, int delay, int publishAllowance) {
             if (grace < 0 || grace > 3600 || delay < 1 || delay > 30 || lookback < 1) {
-                throw new IllegalArgumentException("monitor window outside demo limits");
+                throw new IllegalArgumentException("monitor window outside supported limits");
             }
             int minutes = Math.max(lookback, Math.max((grace + 59) / 60, delay) + 5);
             return new Options(minutes, Duration.ofSeconds(grace), Duration.ofSeconds(publishAllowance),
@@ -143,7 +144,10 @@ public final class SnapshotBuilder {
     private void fill(ObjectNode root, Inputs in, long from, long current, long now, List<Sources.JobHealth> jobs, Long probeSeconds)
             throws Exception {
         Map<Long, DuckChecks.MinuteTotals> totals = new HashMap<>();
-        long probe = probeSeconds == null ? -1L : probeSeconds * 1000L;
+        // The gauge disappears when a generator is stopped. The last published minute still identifies the probe.
+        long probe = probeSeconds != null && probeSeconds > 0 ? probeSeconds * 1000L :
+                SnapshotPublisher.read(store).map(s -> s.at("/probe/minute").asText(null))
+                        .map(s -> Instant.parse(s).toEpochMilli()).orElse(-1L);
         Map<Long, Path> liveOnly = new LinkedHashMap<>(in.aggByMinute());
         liveOnly.remove(probe);
         List<DuckChecks.Row> top;
@@ -159,6 +163,7 @@ public final class SnapshotBuilder {
         long liveSum = 0;
         long rawOfPublished = 0;
         Long latestPublished = null;
+        Long firstRawMinute = null;
         int missing = 0;
         boolean anyProvisional = false;
         for (long m = from; m < current; m += OutputLayout.MINUTE_MS) {
@@ -174,6 +179,9 @@ public final class SnapshotBuilder {
             ObjectNode p = series.addObject();
             p.put("minute", OutputLayout.isoSeconds(m));
             p.put("raw", raw);
+            if (firstRawMinute == null && raw > 0) {
+                firstRawMinute = m;
+            }
             rawSum += raw;
             if (published) {
                 long live = t == null || t.liveViews() == null ? 0 : t.liveViews();
@@ -234,10 +242,9 @@ public final class SnapshotBuilder {
         boolean jobsKnown = !jobs.isEmpty();
         boolean allRunning = jobsKnown && Sources.JOBS.stream().allMatch(name ->
                 jobs.stream().anyMatch(j -> j.job().equals(name) && j.running()));
-        long staleMillis = options.staleAfter().toMillis();
-        boolean stale = latestPublished == null
-                ? rawSum > 0 && now - from > staleMillis
-                : now - (latestPublished + OutputLayout.MINUTE_MS) > staleMillis;
+        Long reference = latestPublished == null ? firstRawMinute : latestPublished;
+        boolean stale = reference != null
+                && now - (reference + OutputLayout.MINUTE_MS) > options.staleAfter().toMillis();
         String status;
         if (rawSum == 0 && latestPublished == null) {
             status = allRunning || !jobsKnown ? "idle" : "degraded";

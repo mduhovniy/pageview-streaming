@@ -42,6 +42,9 @@ x-flink-properties: &flink-properties
     metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
     metrics.reporter.prom.port: 9249
 
+x-kafka-image: &kafka-image
+  image: apache/kafka:4.3.2
+
 x-flink-image: &flink-image
   image: pageview-streaming/flink:local
   build:
@@ -77,7 +80,7 @@ services:
         condition: service_healthy
 
   kafka:
-    image: &kafka-image apache/kafka:4.3.2
+    <<: *kafka-image
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -103,7 +106,7 @@ services:
       retries: 30
 
   topic-init:
-    image: *kafka-image
+    <<: *kafka-image
     entrypoint: ["/bin/bash", "/opt/pageview/topic-init.sh"]
     environment: *kafka-env
     volumes:

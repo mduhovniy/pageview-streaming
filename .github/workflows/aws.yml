@@ -1,0 +1,137 @@
+name: AWS EU-1 Deployment
+run-name: EU-1 ${{ inputs.destroy && 'destroy' || 'deploy' }} from ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      destroy:
+        description: Destroy the stack and its data. Ignore all traffic settings.
+        type: boolean
+        default: false
+      tps:
+        description: Visits per second (1–50)
+        type: string
+        default: "1"
+      late_percent:
+        description: Late visits (%)
+        type: string
+        default: "0.1"
+      late_delay_minutes:
+        description: Delay for late visits in minutes (1–30)
+        type: string
+        default: "2"
+      duplicate_percent:
+        description: Exact duplicates (%)
+        type: string
+        default: "0.1"
+      grace_seconds:
+        description: Aggregation grace in seconds (0–3600)
+        type: string
+        default: "5"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: aws-eu-1
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.ref == 'refs/heads/main' && github.repository_id == '1494074536' &&
+      github.actor_id == '12655866' && github.triggering_actor == github.actor
+    environment: aws-eu-1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_VAR_expected_account_id: ${{ vars.PAGEVIEW_AWS_ACCOUNT_ID }}
+      TF_VAR_alarm_topic_arn: ${{ vars.ALARM_TOPIC_ARN }}
+      TF_VAR_permissions_boundary_arn: ${{ vars.WORKLOAD_BOUNDARY_ARN }}
+    steps:
+      - name: Fetch main and reject stale dispatches
+        env:
+          READ_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$READ_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export AUTH_HEADER="AUTHORIZATION: basic $auth"
+          git --config-env=http.https://github.com/.extraheader=AUTH_HEADER fetch --no-tags --depth=1 origin refs/heads/main
+          unset AUTH_HEADER READ_TOKEN auth
+          git switch --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build the three jobs and the monitoring package
+        if: ${{ !inputs.destroy }}
+        run: |
+          docker build --target release-jars --output type=local,dest=out/jars .
+          python3 scripts/check-lambda.py out/jars/pageview-monitoring-lambda.jar
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          aws-region: eu-west-1
+          role-to-assume: arn:aws:iam::${{ vars.PAGEVIEW_AWS_ACCOUNT_ID }}:role/pageview-deploy-eu1
+          allowed-account-ids: ${{ vars.PAGEVIEW_AWS_ACCOUNT_ID }}
+          role-session-name: deployment-${{ github.run_id }}
+          unset-current-credentials: true
+          mask-aws-account-id: true
+
+      - name: Open the EU-1 state
+        env:
+          STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: |
+          terraform -chdir=infra/aws init -input=false -lockfile=readonly \
+            -backend-config="bucket=${STATE_BUCKET:?}" \
+            -backend-config="allowed_account_ids=[\"$TF_VAR_expected_account_id\"]"
+
+      - name: Destroy workload and data
+        if: inputs.destroy
+        run: terraform -chdir=infra/aws destroy -input=false -auto-approve -lock-timeout=5m
+
+      - name: Deploy infrastructure and pipelines
+        if: ${{ !inputs.destroy }}
+        env:
+          TF_VAR_deployment_id: ${{ github.run_id }}-${{ github.run_attempt }}
+          TF_VAR_tps: ${{ inputs.tps }}
+          TF_VAR_late_percent: ${{ inputs.late_percent }}
+          TF_VAR_late_delay_minutes: ${{ inputs.late_delay_minutes }}
+          TF_VAR_duplicate_percent: ${{ inputs.duplicate_percent }}
+          TF_VAR_grace_seconds: ${{ inputs.grace_seconds }}
+        run: |
+          terraform -chdir=infra/aws apply -input=false -auto-approve -lock-timeout=5m
+
+      - name: Resume applications paused in the console
+        if: ${{ !inputs.destroy }}
+        run: |
+          set -euo pipefail
+          apps=$(terraform -chdir=infra/aws output -json applications)
+          for job in raw aggregation generator; do
+            name=$(jq -er --arg job "$job" '.[$job]' <<<"$apps")
+            status() {
+              aws kinesisanalyticsv2 describe-application --application-name "$name" \
+                --query ApplicationDetail.ApplicationStatus --output text
+            }
+            state=$(status)
+            if [[ "$state" == READY ]]; then
+              aws kinesisanalyticsv2 start-application --application-name "$name" \
+                --run-configuration 'ApplicationRestoreConfiguration={ApplicationRestoreType=RESTORE_FROM_LATEST_SNAPSHOT}'
+              state=STARTING
+            fi
+            while [[ "$state" == STARTING ]]; do
+              sleep 10
+              state=$(status)
+            done
+            echo "$name is $state"
+            test "$state" = RUNNING
+          done
+          url=$(terraform -chdir=infra/aws output -raw dashboard_url)
+          echo "Dashboard $url" >> "$GITHUB_STEP_SUMMARY"

@@ -1,19 +1,9 @@
-# DuckDB monitor (S3 notifications under raw/ and agg/, plus a one-minute schedule), the read-only dashboard
-# function behind a throttled HTTP API, and health alarms. Both functions run the tested Java package on arm64.
-
 locals {
-  lambda_key = "${local.release_path}/pageview-monitoring-lambda.jar"
   app_names = {
-    generator   = aws_kinesisanalyticsv2_application.generator.name
-    raw         = aws_kinesisanalyticsv2_application.consumer["raw"].name
-    aggregation = aws_kinesisanalyticsv2_application.consumer["agg"].name
+    generator   = "${local.prefix}-gen"
+    raw         = "${local.prefix}-raw"
+    aggregation = "${local.prefix}-agg"
   }
-}
-
-variable "monitor_reserved_concurrency" {
-  description = "Serializes monitor runs. Set to -1 on accounts whose concurrency quota cannot reserve any."
-  type        = number
-  default     = -1
 }
 
 data "aws_iam_policy_document" "lambda_assume" {
@@ -33,15 +23,15 @@ data "aws_iam_policy_document" "lambda_assume" {
 
 resource "aws_cloudwatch_log_group" "monitor" {
   name              = "/aws/lambda/${local.prefix}-monitor"
-  retention_in_days = var.log_retention_days
+  retention_in_days = 1
 }
 
 resource "aws_cloudwatch_log_group" "dashboard" {
   name              = "/aws/lambda/${local.prefix}-dashboard"
-  retention_in_days = var.log_retention_days
+  retention_in_days = 1
 }
 
-# ---------------------------------------------------------------- monitor
+# monitor
 
 resource "aws_iam_role" "monitor" {
   name                 = "${local.prefix}-monitor"
@@ -74,7 +64,7 @@ data "aws_iam_policy_document" "monitor" {
   statement {
     sid       = "ApplicationStatus"
     actions   = ["kinesisanalytics:DescribeApplication"]
-    resources = [for n in values(local.app_names) : "arn:aws:kinesisanalytics:${var.region}:${local.account}:application/${n}"]
+    resources = [for n in values(local.app_names) : "arn:aws:kinesisanalytics:${local.region}:${local.account}:application/${n}"]
   }
   statement {
     sid       = "ReadLag"
@@ -95,17 +85,15 @@ resource "aws_iam_role_policy" "monitor" {
 }
 
 resource "aws_lambda_function" "monitor" {
-  function_name                  = "${local.prefix}-monitor"
-  role                           = aws_iam_role.monitor.arn
-  runtime                        = "java17"
-  architectures                  = ["arm64"]
-  handler                        = "io.pageview.monitoring.aws.MonitorHandler::handleRequest"
-  s3_bucket                      = var.artifact_bucket
-  s3_key                         = local.lambda_key
-  s3_object_version              = lookup(var.artifact_versions, "pageview-monitoring-lambda.jar", null)
-  memory_size                    = 1024
-  timeout                        = 60
-  reserved_concurrent_executions = var.monitor_reserved_concurrency
+  function_name = "${local.prefix}-monitor"
+  role          = aws_iam_role.monitor.arn
+  runtime       = "java17"
+  architectures = ["arm64"]
+  handler       = "io.pageview.monitoring.aws.MonitorHandler::handleRequest"
+  s3_bucket     = module.storage.bucket_name
+  s3_key        = aws_s3_object.jar[local.lambda_jar].key
+  memory_size   = 1024
+  timeout       = 60
 
   ephemeral_storage {
     size = 1024
@@ -187,6 +175,7 @@ resource "aws_iam_role_policy" "monitor_schedule" {
 # Catches quiet or missed intervals and polls job health even when no object changes.
 resource "aws_scheduler_schedule" "monitor" {
   name                = "${local.prefix}-monitor"
+  depends_on          = [aws_iam_role_policy.monitor_schedule]
   schedule_expression = "rate(1 minute)"
 
   flexible_time_window {
@@ -205,7 +194,7 @@ resource "aws_scheduler_schedule" "monitor" {
   }
 }
 
-# ---------------------------------------------------------------- public dashboard
+# public dashboard
 
 resource "aws_iam_role" "dashboard" {
   name                 = "${local.prefix}-dashboard"
@@ -243,16 +232,15 @@ resource "aws_iam_role_policy" "dashboard" {
 }
 
 resource "aws_lambda_function" "dashboard" {
-  function_name     = "${local.prefix}-dashboard"
-  role              = aws_iam_role.dashboard.arn
-  runtime           = "java17"
-  architectures     = ["arm64"]
-  handler           = "io.pageview.monitoring.aws.DashboardHandler::handleRequest"
-  s3_bucket         = var.artifact_bucket
-  s3_key            = local.lambda_key
-  s3_object_version = lookup(var.artifact_versions, "pageview-monitoring-lambda.jar", null)
-  memory_size       = 512
-  timeout           = 5
+  function_name = "${local.prefix}-dashboard"
+  role          = aws_iam_role.dashboard.arn
+  runtime       = "java17"
+  architectures = ["arm64"]
+  handler       = "io.pageview.monitoring.aws.DashboardHandler::handleRequest"
+  s3_bucket     = module.storage.bucket_name
+  s3_key        = aws_s3_object.jar[local.lambda_jar].key
+  memory_size   = 512
+  timeout       = 5
 
   environment {
     variables = {
@@ -292,8 +280,8 @@ resource "aws_apigatewayv2_stage" "dashboard" {
   auto_deploy = true
 
   default_route_settings {
-    throttling_rate_limit  = var.api_rate_limit
-    throttling_burst_limit = var.api_burst_limit
+    throttling_rate_limit  = 5
+    throttling_burst_limit = 10
   }
 }
 
@@ -307,7 +295,7 @@ resource "aws_lambda_permission" "dashboard_api" {
   source_account = local.account
 }
 
-# ---------------------------------------------------------------- alarms
+# alarms
 
 # A stopped application stops reporting its own metrics, so missing data counts as breaching.
 resource "aws_cloudwatch_metric_alarm" "application_down" {

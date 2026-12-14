@@ -31,11 +31,9 @@ pageview-pipeline-conversation.html
 .terraform.lock.hcl.bak
 crash.log
 
-# Local demo output
+# Local build output
 out/
 
-# Controller package built by Terraform
-infra/foundation/.build/
 *.tfvars
 *.tfvars.json
 *.tfplan

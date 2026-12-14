@@ -90,7 +90,8 @@ submit() {
   local job="$1" name; name=$(name_for "$job")
   local id; id=$(active_id "$name")
   if [ -n "$id" ]; then
-    log "$name already active as $id, leaving it alone"
+    wait_running "$id"
+    log "$name already running as $id"
     return 0
   fi
   # Preserve saved-state pointers on volumes created before the generator job acquired the -stream suffix.

@@ -33,11 +33,18 @@ class TrafficConfigTest {
     }
 
     @Test
+    void duplicateDeliveriesAlsoOccupyTheDelayedQueue() {
+        var config = new TrafficConfig(10, 100, 2, 50, 1);
+        assertThat(config.expectedPendingDelayed()).isEqualTo(1800);
+    }
+
+    @Test
     void rejectsValuesOutsideTheTestedEnvelope() {
         for (var bad : new Map[]{Map.of("TPS", "0"), Map.of("TPS", "1.5"), Map.of("TPS", "51"), Map.of("TPS", "-1"),
                 Map.of("LATE_PERCENT", "100.1"), Map.of("LATE_PERCENT", "NaN"), Map.of("LATE_PERCENT", "-0.1"),
                 Map.of("DUPLICATE_PERCENT", "Infinity"), Map.of("DUPLICATE_PERCENT", "0.0001"),
                 Map.of("LATE_DELAY_MINUTES", "0"), Map.of("LATE_DELAY_MINUTES", "1.5"), Map.of("LATE_DELAY_MINUTES", "31"),
+                Map.of("TPS", "50", "LATE_PERCENT", "100", "LATE_DELAY_MINUTES", "4", "DUPLICATE_PERCENT", "100"),
                 Map.of("TPS", "50", "LATE_PERCENT", "100", "LATE_DELAY_MINUTES", "30")}) {
             @SuppressWarnings("unchecked") Map<String, String> env = bad;
             try {

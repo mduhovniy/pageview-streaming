@@ -54,14 +54,10 @@ mock_provider "aws" {
 }
 
 variables {
-  alarm_topic_arn     = "arn:aws:sns:eu-west-1:111122223333:pageview-demo-alarms"
-  run_id              = "acdb1234acdb1234"
-  region              = "eu-west-1"
-  expected_account_id = "111122223333"
-  artifact_bucket     = "pv-foundation-artifacts"
-  release_digest      = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  # Set by the worker from the foundation.
-  permissions_boundary_arn = "arn:aws:iam::111122223333:policy/pageview-demo-run-boundary"
+  alarm_topic_arn          = "arn:aws:sns:eu-west-1:111122223333:pageview-alarms"
+  expected_account_id      = "111122223333"
+  permissions_boundary_arn = "arn:aws:iam::111122223333:policy/pageview-boundary"
+  deployment_id            = "120-1"
 }
 
 run "defaults_build_the_documented_stack" {
@@ -126,80 +122,73 @@ run "defaults_build_the_documented_stack" {
     error_message = "the data bucket blocks all public access"
   }
   assert {
-    condition = alltrue(concat([for r in aws_iam_role.flink : r.permissions_boundary == var.permissions_boundary_arn],
-      [aws_iam_role.monitor.permissions_boundary, aws_iam_role.dashboard.permissions_boundary,
-    aws_iam_role.monitor_schedule.permissions_boundary] == [var.permissions_boundary_arn, var.permissions_boundary_arn, var.permissions_boundary_arn] ? [true] : [false]))
-    error_message = "every run role carries the foundation boundary"
+    condition = alltrue([for role in concat(values(aws_iam_role.flink), [
+      aws_iam_role.monitor, aws_iam_role.dashboard, aws_iam_role.monitor_schedule,
+    ]) : role.permissions_boundary == var.permissions_boundary_arn])
+    error_message = "Every workload role requires the account boundary."
   }
   assert {
     condition     = aws_cloudwatch_metric_alarm.monitor_errors.alarm_actions == toset([var.alarm_topic_arn])
-    error_message = "use the confirmed foundation topic"
+    error_message = "Use the confirmed topic."
   }
   assert {
-    condition     = !strcontains(jsonencode(output.applications), "111122223333") && !strcontains(output.dashboard_url, "111122223333")
-    error_message = "outputs carry no account id"
+    condition     = alltrue([for app in concat(values(aws_kinesisanalyticsv2_application.consumer), [aws_kinesisanalyticsv2_application.generator]) : app.start_application])
+    error_message = "All three applications start as part of the deployment."
+  }
+  assert {
+    condition = length(aws_s3_object.jar) == 4 && alltrue([
+      for name, jar in aws_s3_object.jar : jar.key == "artifacts/120-1/${name}" && jar.bucket == module.storage.bucket_name
+    ])
+    error_message = "Only the three jobs and the shared monitoring package go into the workload bucket."
   }
 }
 
-run "verified_objects_are_used_for_every_runtime" {
-  command = plan
+run "redeploy_replaces_binaries_in_place" {
+  command = apply
   variables {
-    artifact_versions = {
-      "pageview-generator-stream.jar"    = "generator-id"
-      "pageview-raw-stream.jar"          = "raw-id"
-      "pageview-postcode-agg-stream.jar" = "agg-id"
-      "pageview-monitoring-lambda.jar"   = "lambda-id"
-    }
-    grace_seconds = 3600
+    deployment_id      = "124-2"
+    grace_seconds      = 75
+    tps                = 4
+    late_percent       = 12
+    late_delay_minutes = 3
+    duplicate_percent  = 7
   }
   assert {
     condition = (
-      aws_lambda_function.monitor.s3_object_version == "lambda-id" &&
-      aws_lambda_function.dashboard.s3_object_version == "lambda-id" &&
-      aws_kinesisanalyticsv2_application.generator.application_configuration[0].application_code_configuration[0].code_content[0].s3_content_location[0].object_version == "generator-id" &&
-      alltrue([for key, app in aws_kinesisanalyticsv2_application.consumer :
-        app.application_configuration[0].application_code_configuration[0].code_content[0].s3_content_location[0].object_version == "${key}-id"
+      aws_lambda_function.monitor.s3_key == "artifacts/124-2/pageview-monitoring-lambda.jar" &&
+      aws_lambda_function.dashboard.s3_key == aws_lambda_function.monitor.s3_key &&
+      alltrue([for name, app in merge(aws_kinesisanalyticsv2_application.consumer, { gen = aws_kinesisanalyticsv2_application.generator }) :
+        app.name == "pv-eu1-${name}" &&
+        app.application_configuration[0].application_code_configuration[0].code_content[0].s3_content_location[0].file_key == "artifacts/124-2/${local.apps[name].jar}"
       ])
     )
-    error_message = "the functions and three applications must use the exact verified object versions"
+    error_message = "All runtimes must switch keys together and keep stable application names."
   }
   assert {
-    condition     = one(aws_kinesisanalyticsv2_application.generator.application_configuration[0].environment_properties[0].property_group).property_map["PROBE_GRACE_SECONDS"] == "3600"
-    error_message = "the probe must respect the aggregation deadline"
+    condition = (alltrue([for key, value in {
+      TPS = "4", LATE_PERCENT = "12", DUPLICATE_PERCENT = "7", LATE_DELAY_MINUTES = "3", PROBE_GRACE_SECONDS = "75"
+      } : one(aws_kinesisanalyticsv2_application.generator.application_configuration[0].environment_properties[0].property_group).property_map[key] == value]) &&
+    one(aws_kinesisanalyticsv2_application.consumer["agg"].application_configuration[0].environment_properties[0].property_group).property_map["GRACE_SECONDS"] == "75")
+    error_message = "Traffic controls must reach the generator and the grace period must match aggregation."
   }
 }
 
-run "partial_manifest_is_rejected" {
+run "cross_account_boundary_is_rejected" {
   command = plan
   variables {
-    artifact_versions = { "pageview-generator-stream.jar" = "only-one" }
+    permissions_boundary_arn = "arn:aws:iam::444455556666:policy/other"
   }
-  expect_failures = [var.artifact_versions]
+  expect_failures = [var.permissions_boundary_arn]
 }
 
-run "another_region_is_rejected" {
+run "excessive_pending_records_are_rejected" {
   command = plan
   variables {
-    region          = "eu-west-2"
-    alarm_topic_arn = "arn:aws:sns:eu-west-2:111122223333:pageview-demo-alarms"
+    tps                = 50
+    late_percent       = 100
+    late_delay_minutes = 10
   }
-  expect_failures = [var.region]
-}
-
-run "zero_minute_window_is_rejected" {
-  command = plan
-  variables {
-    destroy_after_minutes = 0
-  }
-  expect_failures = [var.destroy_after_minutes]
-}
-
-run "window_over_an_hour_is_rejected" {
-  command = plan
-  variables {
-    destroy_after_minutes = 61
-  }
-  expect_failures = [var.destroy_after_minutes]
+  expect_failures = [var.late_delay_minutes]
 }
 
 run "fractional_rate_is_rejected" {
@@ -218,10 +207,10 @@ run "percent_with_four_decimals_is_rejected" {
   expect_failures = [var.late_percent]
 }
 
-run "malformed_run_id_is_rejected" {
+run "malformed_deployment_id_is_rejected" {
   command = plan
   variables {
-    run_id = "Run_1"
+    deployment_id = "../escape"
   }
-  expect_failures = [var.run_id]
+  expect_failures = [var.deployment_id]
 }

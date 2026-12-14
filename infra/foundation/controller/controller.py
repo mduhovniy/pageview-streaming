@@ -1,4 +1,4 @@
-"""Run controller for the Ireland demo.
+"""Run controller for the EU-1 demo.
 
 Called by the Step Functions state machine only. Re-validates every input inside AWS, serializes runs with one
 S3 lease (conditional writes), records each run's inputs privately and arms the independent cleanup schedule
@@ -284,7 +284,7 @@ class Controller:
 
 def handler(event, _context=None, controller=None):
     if controller is None:
-        import boto3  # Lambda runtime dependency; not needed by the unit tests.
+        import boto3
 
         controller = Controller(boto3.client("s3"), boto3.client("scheduler"), os.environ, client=boto3.client)
     c = controller

@@ -9,7 +9,7 @@ variable "run_id" {
 }
 
 variable "region" {
-  description = "The demo runs in Ireland only. There is no fallback region."
+  description = "The demo runs in EU-1 only. There is no fallback region."
   type        = string
 
   validation {

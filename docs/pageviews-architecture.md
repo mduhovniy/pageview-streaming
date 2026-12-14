@@ -6,7 +6,7 @@ Each environment runs the same three logical jobs at parallelism one with normal
 
 ```mermaid
 flowchart LR
-    G["Flink generator"] --> S["Kafka locally or Kinesis in Ireland"]
+    G["Flink generator"] --> S["Kafka locally or Kinesis in EU-1"]
     S --> R["Flink raw archive"]
     S --> A["Flink postcode counts"]
     R -->|raw/| B["Private S3 or LocalStack"]
@@ -17,7 +17,7 @@ flowchart LR
     H --> E["Grafana alerts or CloudWatch and SNS"]
 ```
 
-The local cluster gives each job one slot. In Ireland each job runs in a separate application. The Kafka path has passed the local fixture. The Kinesis path has passed adapter tests and awaits a managed run.
+The local cluster gives each job one slot. In EU-1 each job runs in a separate application. The Kafka path has passed the local fixture. The Kinesis path has passed adapter tests and awaits a managed run.
 
 | Module | Responsibility |
 | --- | --- |
@@ -27,7 +27,7 @@ The local cluster gives each job one slot. In Ireland each job runs in a separat
 | `pageview-raw-stream` | Original bytes, UTC arrival hours and guarded updates |
 | `pageview-postcode-agg-stream` | Arrival cutoff, event-time windows and sorted output |
 | `pageview-monitoring` | Shared DuckDB queries, HTTP dashboard, watcher and Lambda handlers |
-| `infra` | LocalStack configuration at the root, separate `foundation` and `demo` roots for Ireland |
+| `infra` | LocalStack configuration at the root, separate `foundation` and `demo` roots for EU-1 |
 
 ## Select the stream at deployment
 

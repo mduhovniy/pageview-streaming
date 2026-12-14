@@ -1,5 +1,5 @@
 variable "region" {
-  description = "Ireland only. No fallback region."
+  description = "EU-1 only. No fallback region."
   type        = string
 
   validation {

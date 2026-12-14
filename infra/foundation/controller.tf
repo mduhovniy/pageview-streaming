@@ -1,19 +1,21 @@
 # ---------------------------------------------------------------- run controller
 
 data "archive_file" "controller" {
-  type = "zip"
-  dynamic "source" {
-    for_each = toset(["controller.py", "checks.py"])
-    content {
-      filename = source.value
-      content  = file("${path.module}/controller/${source.value}")
+  type        = "zip"
+  source_dir  = "${path.module}/.build/controller"
+  output_path = "${path.module}/.build/controller.zip"
+
+  lifecycle {
+    precondition {
+      condition = alltrue([for f in ["checks.py", "controller.py", "requirements.txt"] :
+      try(filesha256("${path.module}/.build/controller/${f}"), "") == filesha256("${path.module}/controller/${f}")])
+      error_message = "Run python3 -I controller/prepare.py in infra/foundation before planning."
     }
   }
-  output_path = "${path.module}/.build/controller.zip"
 }
 
 resource "aws_cloudwatch_log_group" "controller" {
-  name              = "/aws/lambda/${var.name_prefix}-controller"
+  name              = "/aws/lambda/${local.controller_name}"
   retention_in_days = 30
 }
 
@@ -123,7 +125,7 @@ resource "aws_iam_role_policy" "controller" {
 }
 
 resource "aws_lambda_function" "controller" {
-  function_name    = "${var.name_prefix}-controller"
+  function_name    = local.controller_name
   role             = aws_iam_role.controller.arn
   runtime          = "python3.13"
   architectures    = ["arm64"]

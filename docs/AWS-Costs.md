@@ -1,6 +1,6 @@
 # AWS cost estimate for the managed demo
 
-**Ireland (`eu-west-1`) · USD · 13 December 2026 · planning only**
+**EU-1 (`eu-west-1`) · USD · 13 December 2026 · planning only**
 
 The [chosen stack](AWS-Deployment.md) uses one Kinesis shard, three Managed Flink applications and DuckDB on Lambda.
 Budget about **$0.69 per 30-minute live run** or **$1.13 per 60-minute live run**, plus about **$0.12 a month** for the foundation under the storage assumption below. Ten default runs in one month come to **$7.01**. Thirty one-hour runs come to **$34.16** at typical timings or **$57.78** in the slow scenario. Actual costs depend on successful cleanup, billing rounding, request volume and traffic.
@@ -10,7 +10,7 @@ Budget about **$0.69 per 30-minute live run** or **$1.13 per 60-minute live run*
 **Managed Flink requires the Paid plan.** The [AWS Free Tier catalog](https://aws.amazon.com/free/)
 lists [Managed Service for Apache Flink](https://aws.amazon.com/api/dirs/items/search?item.directoryId=acquisition-cards-interactive-free-tier-products-v2&item.locale=en_US&item.name=amazon-managed-service-for-apache-flink)
 and [MSK](https://aws.amazon.com/api/dirs/items/search?item.directoryId=acquisition-cards-interactive-free-tier-products-v2&item.locale=en_US&item.name=amazon-managed-streaming-for-apache-kafka)
-as Paid plan exclusive. The owner upgraded this account and the Ireland Flink API responded during the read-only review. The deployment never changes the plan. Verify credits, service access and quotas before enabling starts.
+as Paid plan exclusive. The owner upgraded this account and the EU-1 Flink API responded during the read-only review. The deployment never changes the plan. Verify credits, service access and quotas before enabling starts.
 
 On a [Paid plan](https://aws.amazon.com/free/free-tier-faqs/), remaining unexpired credits can cover eligible
 charges. Check the actual expiration date and applicable services in Billing before each run.
@@ -66,7 +66,7 @@ The linked AWS Price List files give the regional rates. The model uses 720 hour
 proration, rounds each [on-demand build](https://aws.amazon.com/codebuild/pricing/) up to whole minutes
 and budgets a full shard-hour for each started hour. Source prices can change. Recheck them before deployment.
 
-| Item and Ireland price source | Normal-cycle calculation | USD |
+| Item and EU-1 price source | Normal-cycle calculation | USD |
 | --- | --- | ---: |
 | [Managed Flink compute](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesisAnalytics/current/eu-west-1/index.json) | 6 KPUs × $0.12 × 0.75 h | 0.54000 |
 | [Flink running storage](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesisAnalytics/current/eu-west-1/index.json) | 150 GB × $0.11 per GB-month × 0.75/720 | 0.01719 |
@@ -120,6 +120,6 @@ Compare a 30-minute live session with five minutes for teardown. Rollout estimat
 | Kinesis, standalone Flink on one Fargate task, DuckDB | 8 min | 43 min | $0.33 | $2.24 |
 | Kinesis, Managed Flink, Athena | 10 min | 45 min | $0.82 | $7.06 |
 
-- **Stream.** A single provisioned shard fits the demo and avoids broker networking. For [provisioned MSK](https://docs.aws.amazon.com/msk/latest/developerguide/broker-instance-sizes.html) model two `kafka.t3.small` brokers across two zones and one partition, with [1 GiB per broker](https://docs.aws.amazon.com/msk/latest/developerguide/limits.html). [Ireland prices](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonMSK/current/eu-west-1/index.json) are $0.0499 per broker-hour and $0.11 per GB-month. With equal 45-minute timing, ten runs would cost about $7.59. Extra startup time drives most of the difference. VPC connectivity, extra storage and topic setup can add cost.
+- **Stream.** A single provisioned shard fits the demo and avoids broker networking. For [provisioned MSK](https://docs.aws.amazon.com/msk/latest/developerguide/broker-instance-sizes.html) model two `kafka.t3.small` brokers across two zones and one partition, with [1 GiB per broker](https://docs.aws.amazon.com/msk/latest/developerguide/limits.html). [EU-1 prices](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonMSK/current/eu-west-1/index.json) are $0.0499 per broker-hour and $0.11 per GB-month. With equal 45-minute timing, ten runs would cost about $7.59. Extra startup time drives most of the difference. VPC connectivity, extra storage and topic setup can add cost.
 - **Compute.** The [Fargate estimate](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonECS/current/eu-west-1/index.json) packs all jobs into 2 vCPU at $0.04048 each and 8 GiB at $0.004445 each per hour plus [one public IPv4 address](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/eu-west-1/index.json) at $0.005/hour. Allow another $0.10 per month prorated for a small private image. This would require building and operating the session cluster, securing the UI and managing recovery. The three managed applications provide independent lifecycles and AWS console access.
-- **Analytics.** [Athena](https://aws.amazon.com/athena/pricing/) at [the Ireland rate](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonAthena/current/eu-west-1/index.json) of $5/TB with a 10 MB query minimum costs about $0.0135 for 270 combined queries at the minimum, before result storage. Replace the $0.00905 DuckDB line. Larger scans cost more. DuckDB reuses local SQL and keeps the dashboard independent of query startup time. Benchmark cold starts and scan sizes before increasing TPS.
+- **Analytics.** [Athena](https://aws.amazon.com/athena/pricing/) at [the EU-1 rate](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonAthena/current/eu-west-1/index.json) of $5/TB with a 10 MB query minimum costs about $0.0135 for 270 combined queries at the minimum, before result storage. Replace the $0.00905 DuckDB line. Larger scans cost more. DuckDB reuses local SQL and keeps the dashboard independent of query startup time. Benchmark cold starts and scan sizes before increasing TPS.

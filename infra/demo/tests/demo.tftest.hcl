@@ -42,12 +42,15 @@ mock_provider "aws" {
       execution_arn = "arn:aws:execute-api:eu-west-1:111122223333:a1b2c3d4e5"
     }
   }
+}
+
+mock_provider "aws" {
+  alias = "stage"
   mock_resource "aws_apigatewayv2_stage" {
     defaults = {
       invoke_url = "https://a1b2c3d4e5.execute-api.eu-west-1.amazonaws.com/"
     }
   }
-
 }
 
 variables {
@@ -94,6 +97,13 @@ run "defaults_build_the_documented_stack" {
   assert {
     condition     = toset([for r in aws_apigatewayv2_route.dashboard : r.route_key]) == toset(["GET /", "GET /snapshot"])
     error_message = "exactly the two read-only routes"
+  }
+  assert {
+    condition = (
+      aws_apigatewayv2_stage.dashboard.invoke_url == "https://a1b2c3d4e5.execute-api.eu-west-1.amazonaws.com/" &&
+      length(coalesce(aws_apigatewayv2_stage.dashboard.tags, {})) == 0
+    )
+    error_message = "create the default stage with the dedicated provider and no tag request"
   }
   assert {
     condition     = aws_apigatewayv2_stage.dashboard.default_route_settings[0].throttling_rate_limit <= 10

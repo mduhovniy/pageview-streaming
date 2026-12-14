@@ -1,6 +1,6 @@
-# Deploy the full demo in Ireland
+# Deploy the full demo in EU-1
 
-The [foundation plan](AWS-Foundation.md) is ready for review. Neither the foundation nor the managed demo has been applied. The only supported region is `eu-west-1`. An AWS run provisions three Managed Flink applications, a Kinesis stream, a private data bucket and the [monitoring stack](Monitoring.md).
+Use [the existing foundation](AWS-Foundation.md) for each release. **EU-1** means `eu-west-1` in all API calls, ARNs, SDK settings and Terraform providers. Each run provisions three Managed Flink applications, one Kinesis shard, a private data bucket and the [monitoring stack](Monitoring.md).
 
 ## Choose a run
 
@@ -8,12 +8,12 @@ The [foundation plan](AWS-Foundation.md) is ready for review. Neither the founda
 | --- | --- | --- |
 | Open or updated PR | Java and controller tests, image builds, secret scan and offline Terraform validation | No AWS resources |
 | Owner merges a PR into `main` | Successful push CI can start the full approved release automatically | Verify the pipeline and destroy immediately |
-| Owner starts **Ireland demo** on `main` | Run the full approved release with the inputs below | Verify and destroy immediately or keep live for 1–60 minutes after readiness |
+| Owner starts **EU-1 demo** on `main` | Run the full approved release with the inputs below | Verify and destroy immediately or keep live for 1–60 minutes after readiness |
 | Owner requests `operation=cleanup` | End an existing run by ID | Use its original locked state and release |
 
 ## Automatic run after merge
 
-[CI](../.github/workflows/ci.yml) runs on PRs and pushes to `main`. [Ireland demo](../.github/workflows/demo.yml) listens for a [completed CI run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) on `main`. It accepts only a successful first push build for the current revision in the owner’s repository. It [checks the associated PR](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit) and requires an actual merge into `main`. Deleting the source branch after merge is safe.
+[CI](../.github/workflows/ci.yml) runs on PRs and pushes to `main`. [EU-1 demo](../.github/workflows/demo.yml) listens for a [completed CI run](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run) on `main`. It accepts only a successful first push build for the current revision in the owner’s repository. It [checks the associated PR](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit) and requires an actual merge into `main`. Deleting the source branch after merge is safe.
 
 Set `DEMO_MERGE_RELEASE` as described in [foundation setup](AWS-Foundation.md#enable-automatic-runs-after-merge). An empty value leaves cloud runs disabled after merge. A mismatch fails before AWS sign-in. The merged tree must match the reviewed release. A direct push, stale build, failed CI run or rerun cannot deploy. No PR artifact or branch name is used to select a release.
 
@@ -46,8 +46,8 @@ Follow the [foundation guide](AWS-Foundation.md) for the isolated sign-in, accou
 
 ## Start and observe
 
-1. For a manual run, in **Actions → Ireland demo → Run workflow** select the reviewed `main` revision, `operation=start`, `teardown=true` for the first test and the approved release digest. Leave traffic inputs at defaults. Only the owner can initiate the reusable dispatch job. Re-running a workflow attempt cannot start another deployment.
-2. The controller in Ireland rechecks the account plan, available credits, budget and alert, input bounds and release digest. It rejects an existing lease. A stale lease requires investigation. It records inputs and arms a one-time [backup schedule](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html) before the apply build. Initially allow 40 minutes for rollout, the requested live duration and five minutes of guard slack.
+1. For a manual run, in **Actions → EU-1 demo → Run workflow** select the reviewed `main` revision, `operation=start`, `teardown=true` for the first test and the approved release digest. Leave traffic inputs at defaults. Only the owner can initiate the reusable dispatch job. Re-running a workflow attempt cannot start another deployment.
+2. The controller in EU-1 rechecks the account plan, available credits, budget and alert, input bounds and release digest. It rejects an existing lease. A stale lease requires investigation. It records inputs and arms a one-time [backup schedule](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html) before the apply build. Initially allow 40 minutes for rollout, the requested live duration and five minutes of guard slack.
 3. A [Standard Step Functions execution](https://docs.aws.amazon.com/step-functions/latest/dg/connect-codebuild.html) starts the fixed CodeBuild worker. It verifies the infrastructure bundle and the four JARs, pins their S3 versions, initializes the locked S3 backend and applies the reviewed Terraform configuration. The two consumers start before the continuously running generator.
 4. The acceptance test requires one active provisioned shard, all three distinct applications running, fresh telemetry and increasing completed checkpoint IDs for each job. The generator reserves a minute near the configured cutoff, sends four distinct visits and a full duplicate, then releases a fifth distinct visit after cutoff. The monitor must report **five raw and four live** in the separate probe. The worker checks both public routes and rejects unexpected response codes or exposed identifiers. A regular live minute can be empty even when the probe succeeds. The readiness poll has a 15-minute timeout within the 40-minute build.
 5. If rollout or readiness fails, cleanup starts and a successful destroy still leaves the rollout marked failed. On success, the controller records `ready_at` and `destroy_at`. For an immediate test, cleanup starts at once. For a timed run, Actions shows the dashboard URL, three private Flink console links and the cleanup deadline. A successful handoff to a timed run means ready. Check its final receipt separately.
@@ -60,7 +60,7 @@ For example, if deployment starts at 14:00 UTC and passes checks at 14:10, clean
 Use **aggregation** for the drill. Run it early enough to allow a stop, at least two health samples, restart, replay and verification. Keep the producer and raw job running throughout. A normal stop is a controlled interruption. It does not simulate a JVM crash or prove automatic failover.
 
 1. Verify recent completed checkpoints, enabled [system snapshots](https://docs.aws.amazon.com/managed-flink/latest/java/how-snapshots.html), low lag and a fresh published minute. Record the latest raw count, minute, peer statuses and deadline.
-2. In the Ireland Managed Flink console select this run's aggregation application and choose **Stop**. Use a [normal stop](https://docs.aws.amazon.com/managed-flink/latest/apiv2/API_StopApplication.html) with `Force=false`. Wait for `READY` and verify a successful stop snapshot. Force stop skips that snapshot. Never delete the application or reset the stream.
+2. In the EU-1 Managed Flink console select this run's aggregation application and choose **Stop**. Use a [normal stop](https://docs.aws.amazon.com/managed-flink/latest/apiv2/API_StopApplication.html) with `Force=false`. Wait for `READY` and verify a successful stop snapshot. Force stop skips that snapshot. Never delete the application or reset the stream.
 3. Observe raw continuing to grow, a stalled aggregate timestamp, a health alarm and the SNS notification if subscribed. A separate health checker must poll application status, because a stopped job can stop reporting its own metrics. The dashboard should mark counts as stale.
 4. Start the **same application** with [restore from latest snapshot](https://docs.aws.amazon.com/managed-flink/latest/apiv2/API_ApplicationRestoreConfiguration.html). Keep the artifact, operator IDs, stream and state schema unchanged. If the expected snapshot is missing or restore fails, report the failure and let cleanup proceed. Avoid a fresh start that could hide lost counts.
 5. Verify `RUNNING`, new completed checkpoints, lag returning to baseline, missing populated minutes appearing once, a fresh DuckDB comparison and an alarm recovery notification. Compare the gap with known late and invalid records. Do not extend the timer to finish the drill.
@@ -70,6 +70,8 @@ Use **aggregation** for the drill. Run it early enough to allow a stop, at least
 For a Terraform-controlled drill, use two reviewed applies against that run with [`start_application`](https://github.com/hashicorp/terraform-provider-aws/blob/v6.75.0/website/docs/r/kinesisanalyticsv2_application.html.markdown) false, then true with latest-snapshot restore. Require a plan affecting only aggregation and serialize it with cleanup. Choose one control method per drill. Disable new drill actions when teardown begins.
 
 ## Automatic and manual cleanup
+
+A successful destroy and a successful rollout are different results. For `teardown=true` require a `destroyed` receipt, no current lease, no scheduled backup and no remaining resources. The controller deliberately waits for the tag index to catch up with service deletions. A tag can outlive a deleted application by several minutes. On `CleanupFailed`, check the original worker log and the service APIs before taking any recovery action. Never start a second stack to repair the first.
 
 The normal deadline, rollout failure, early cleanup and backup schedule converge on the same run. The controller claims cleanup with an S3 conditional write. The destroy worker uses the same locked state and verified infrastructure as apply. Application JARs are unnecessary for destroy. Terraform removes the public API, three applications, Kinesis stream, data bucket and objects, alarms, run roles, monitor, schedule and logs. It can discard pending delayed visits and the final incomplete minute.
 

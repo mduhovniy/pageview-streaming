@@ -31,6 +31,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "More than 5% of business deliveries to the aggregation job repeated an event_id."
+          observed: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ else }}Unknown{{ end }} duplicates in 5m (limit 5%).'
+          action: 'Check producer retries and repeated event IDs.'
       - uid: pv-late-rate
         title: Late rate above 5%
         condition: C
@@ -56,6 +58,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "More than 5% of business deliveries missed minuteEnd + grace. Consider a longer GRACE_SECONDS."
+          observed: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ else }}Unknown{{ end }} late in 5m (limit 5%).'
+          action: 'Compare the generator delay with the grace period.'
       - uid: pv-closed-on-time
         title: On-time visits reached a closed minute
         condition: C
@@ -81,6 +85,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "Check for an offset reset, replay or backwards arrival clock before changing the grace period."
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} visits in 5m.'
+          action: 'Check consumer offsets and the broker clock.'
       - uid: pv-invalid
         title: Invalid records
         condition: C
@@ -106,6 +112,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "At least three values failed validation."
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} invalid deliveries in 5m.'
+          action: 'Check the event schema and timestamps.'
       - uid: pv-send-failures
         title: Generator sink errors
         condition: C
@@ -131,6 +139,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "At least three records were not accepted by the stream. The sink retries; consumers deduplicate."
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} send errors in 5m.'
+          action: 'Inspect generator logs and Kafka availability.'
       - uid: pv-generator-job-absent
         title: Generator job not running
         condition: C
@@ -156,6 +166,8 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "The live generator job is not running. Progress stops too."
+          observed: 'No generator heartbeat for 30 seconds.'
+          action: 'Check the generator in Flink. Restore it if stopped.'
       - uid: pv-raw-job-absent
         title: Raw job not running
         condition: C
@@ -181,6 +193,8 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "The raw archive job is not running."
+          observed: 'No raw job heartbeat for 30 seconds.'
+          action: 'Check the raw job and its latest checkpoint in Flink.'
       - uid: pv-agg-job-absent
         title: Postcode job not running
         condition: C
@@ -206,6 +220,8 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "The postcode aggregation job is not running."
+          observed: 'No aggregation heartbeat for 30 seconds.'
+          action: 'Check the aggregation job and restore its savepoint if stopped.'
       - uid: pv-checkpoint-failures
         title: Checkpoint failures
         condition: C
@@ -231,6 +247,8 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "Consecutive checkpoint failures."
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} failed checkpoints in 5m.'
+          action: 'Check the last checkpoint failure in Flink.'
       - uid: pv-restarts
         title: Repeated job restarts
         condition: C
@@ -256,6 +274,8 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "A job restarted repeatedly, for example because S3 writes cannot be confirmed."
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} restarts in 5m.'
+          action: 'Open job exceptions in Flink and check storage access.'
       - uid: pv-consumer-lag
         title: Sustained consumer lag
         condition: C
@@ -281,6 +301,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "A job is falling behind the stream."
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} records behind (limit 100 for 2 minutes).'
+          action: 'Compare consumer throughput with the generator rate.'
       - uid: pv-raw-freshness
         title: Raw data unpublished for 45 s
         condition: C
@@ -306,6 +328,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "Changed raw data has waited more than 45 s for its snapshot."
+          observed: 'Oldest pending write is {{ with $values.A }}{{ printf "%.0f" .Value }} ms{{ else }}unknown{{ end }} old.'
+          action: 'Check raw job checkpoints and S3 writes.'
       - uid: pv-minute-freshness
         title: Minute pending 30 s after cutoff
         condition: C
@@ -331,6 +355,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "A populated minute is still unpublished 30 s after minuteEnd + grace. Stream time may have stalled."
+          observed: 'The minute is {{ with $values.A }}{{ printf "%.0f" .Value }} ms{{ else }}unknown{{ end }} past its deadline.'
+          action: 'Check generator progress and aggregation checkpoints.'
       - uid: pv-publish-conflict
         title: Minute object conflict
         condition: C
@@ -356,6 +382,8 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: "A replay produced different counts for an existing minute. The original object was kept for diagnosis."
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} conflicting writes in 5m.'
+          action: 'Compare the original minute with the replay before retrying.'
 contactPoints:
   - orgId: 1
     name: local-mailpit
@@ -365,6 +393,22 @@ contactPoints:
         settings:
           addresses: oncall@pageview.local
           singleEmail: true
+          subject: '{{ if .Alerts.Firing }}Action needed{{ else }}Cleared{{ end }} | {{ .CommonLabels.alertname }} | Local pageviews'
+          message: |-
+            {{ range .Alerts.Firing -}}
+            {{ .Labels.severity }} | {{ .Labels.alertname }}
+            {{ with .Labels.job_name }}Job {{ . }}
+            {{ end }}{{ with .Annotations.observed }}{{ . }}{{ else }}Grafana could not evaluate the rule. Check Prometheus.{{ end }}
+            {{ .Annotations.summary }}
+            {{ .Annotations.action }}
+            {{ end -}}
+            {{ range .Alerts.Resolved -}}
+            Cleared | {{ .Labels.alertname }}
+            {{ with .Labels.job_name }}Job {{ . }}
+            {{ end }}The rule is no longer firing. Verify fresh samples and job progress before closing the incident.
+            {{ end -}}
+            Flink http://localhost:8081
+            Grafana http://localhost:3000/alerting/list
         disableResolveMessage: false
 policies:
   - orgId: 1

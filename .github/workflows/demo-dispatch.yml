@@ -15,7 +15,7 @@ jobs:
        (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha &&
         github.event.workflow_run.run_attempt == 1)) && github.run_attempt == '1' &&
-      github.workflow == 'Ireland demo' && github.ref == 'refs/heads/main' &&
+      github.workflow == 'EU-1 demo' && github.ref == 'refs/heads/main' &&
       github.repository_id == '1494074536' && github.actor_id == '12655866'
     environment: aws-demo
     runs-on: ubuntu-24.04
@@ -45,7 +45,7 @@ jobs:
                 "$ROLE" != "arn:aws:iam::$EXPECTED:role/pageview-demo-dispatch" ||
                 "$MACHINE" != "arn:aws:states:eu-west-1:$EXPECTED:stateMachine:pageview-demo-run" ||
                 "$BUCKET" != "pageview-demo-artifacts-$EXPECTED-eu-west-1" ]]; then
-            echo "::error::The protected environment does not match the Ireland foundation."
+            echo "::error::The protected environment does not match the EU-1 foundation."
             exit 1
           fi
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
@@ -71,7 +71,7 @@ jobs:
           arn=$(aws stepfunctions start-execution --state-machine-arn "$MACHINE" \
             --name "$name" --input "$REQUEST" --query executionArn --output text)
           printf 'Run %s\n\n' "$run" >> "$GITHUB_STEP_SUMMARY"
-          echo "Run $run started in Ireland. Cleanup runs independently in AWS."
+          echo "Run $run started in EU-1. Cleanup runs independently in AWS."
           for _ in $(seq 1 195); do
             status=$(aws stepfunctions describe-execution --execution-arn "$arn" --query status --output text)
             case "$status" in

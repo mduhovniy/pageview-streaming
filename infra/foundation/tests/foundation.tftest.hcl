@@ -82,7 +82,15 @@ run "foundation_is_private_and_fixed" {
   }
   assert {
     condition     = aws_lambda_function.controller.environment[0].variables["DEMO_REGION"] == "eu-west-1"
-    error_message = "the controller only runs Ireland demos"
+    error_message = "the controller only runs EU-1 demos"
+  }
+  assert {
+    condition = (
+      jsondecode(aws_sfn_state_machine.run.definition).States.VerifyInventory.Retry[0].ErrorEquals[0] == "Blocked" &&
+      jsondecode(aws_sfn_state_machine.run.definition).States.VerifyInventory.Retry[0].MaxAttempts >= 10 &&
+      jsondecode(aws_sfn_state_machine.run.definition).States.VerifyInventory.Catch[0].Next == "CleanupFailed"
+    )
+    error_message = "allow time for stale tags to clear and keep the lease if verification fails"
   }
 }
 

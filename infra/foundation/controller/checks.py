@@ -43,7 +43,7 @@ def check_spending(plan, budget, notifications, account, now, verified_until):
 
 
 def admission(client, account, now, verified_until):
-    # These two billing APIs use the US East endpoint. The demo stays in Ireland.
+    # These two billing APIs use the US East endpoint. The demo stays in EU-1.
     plan = client("freetier", region_name="us-east-1").get_account_plan_state()
     budgets = client("budgets", region_name="us-east-1")
     args = {"AccountId": account, "BudgetName": BUDGET}

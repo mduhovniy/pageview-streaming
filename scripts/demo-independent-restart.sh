@@ -15,7 +15,7 @@ fi
 peers() {
   curl -fsS --max-time 5 "$flink/jobs/overview" |
     jq -er --arg peer "$peer" '
-      [.jobs[] | select(.state == "RUNNING" and (.name == $peer or .name == "pageview-generator"))]
+      [.jobs[] | select(.state == "RUNNING" and (.name == $peer or .name == "pageview-generator-stream"))]
       | sort_by(.name) | if (map(.name) | unique | length) == 2 and length == 2
         then map(.jid) | join(" ") else error("Expected two running peers") end'
 }

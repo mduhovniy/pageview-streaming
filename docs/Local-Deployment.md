@@ -7,11 +7,10 @@ Use Docker with Compose v2 or later. Allow about four CPUs and 8 GB of memory fo
 ```bash
 docker compose up --build -d --wait
 docker compose run --rm admin status
-docker compose run --rm fixture
 docker compose run --rm verify
 ```
 
-Compose runs unit tests during the build, provisions the LocalStack bucket with Terraform, creates one Kafka partition and submits three Flink jobs on a three-slot task manager: raw and aggregation first, then the generator. Check that all three are running. The generator job produces the live traffic. Leave the stack up for the steps below.
+Compose runs unit tests during the build and provisions the LocalStack bucket with Terraform. The `topic-init` service uses the Kafka CLI to create `pageviews`, enforce `LogAppendTime` and reject a topic with more than one partition. Once setup succeeds, Compose submits the raw and aggregation jobs followed by the generator. Check that all three jobs are running.
 
 | Open locally | What to check |
 | --- | --- |
@@ -24,46 +23,27 @@ Compose runs unit tests during the build, provisions the LocalStack bucket with 
 
 All host ports bind to loopback. Kafka stays on the Compose network. Treat the Grafana demo login as public knowledge and keep the services off shared interfaces. The one-shot integration test mounts the Docker socket. Review the source before running it.
 
-### The one-minute fixture
+### Verify the startup minute
 
-Start the fixture only while the generator is running. If the savepoint fails, the fixture aborts to keep the two traffic sources separate. `docker compose run --rm fixture` stops the generator job with a savepoint, plays the script below in the next whole
-UTC minute M (never :59) with its own progress records, writes the ledger to `fixtures/` and resubmits the generator
-job from the savepoint. Minute M therefore holds fixture visits only, and the expected outputs are exact. Visits the
-generator was holding back are released after the resubmit with their original event times, so they are late for
-their own minutes and never land in M.
+On a fresh start the Flink generator reserves one UTC event minute for the same check used in AWS. It sends four distinct visits before the cutoff, repeats the first with the same ID and bytes, then sends a fifth distinct visit two seconds after the cutoff. Progress records advance stream time while it waits. Both consumers suppress the duplicate. The archive keeps all five distinct visits and the live count includes four.
 
-| ID | Postcode | Event time | Broker arrival | Outcome |
-|---|---|---|---|---|
-| A | SW19 | M:42 | M:42 | count |
-| A | SW19 | M:42 | M:43 | duplicate with the same ID and bytes |
-| B | SW19 | M:42 | M:44 | count the same payload with a new ID |
-| C | EC2 | M:57 | M:57 | count |
-| D | SW19 | M:58 | M+1:03 | count, within grace |
-| E | SW19 | M:59 | M+1:07 | late, raw only, `late_visits` metric |
+`docker compose run --rm verify` reads the probe minute from Prometheus. It uses the original `SEED` to reproduce the five payloads and the expected postcode counts. It checks the bytes in the raw arrival hours and the sorted minute file, then recounts the minute independently with DuckDB. A successful check ends with `RESULT: PASS`. The default timeout is 300 seconds.
 
-Expect six business deliveries, five raw rows, one duplicate per consumer, one late visit, one minute object
-with two rows (`EC2 1`, `SW19 3`). `verify` prints the ledger with the observed broker times, compares both
-objects byte for byte and runs an independent DuckDB recount.
+Run `verify` again at any time while the generator is running and the original objects are available. If you set a custom seed on startup, use the same value for verification. Restoring a checkpoint or savepoint resumes the job without repeating a completed probe.
 
-```text
-PASS  agg/year=2026/day=12-12/hour=12/minute-45.ndjson holds 2 rows as expected
-PASS  raw holds the 5 unique fixture visits byte for byte (duplicate suppressed)
+To generate a new probe without discarding existing volumes, export any LocalStack objects you need, stop the current stack to release its ports, and use a new Compose project name.
 
-  DuckDB recount for the fixture minute
-  postcode raw_views live_views   gap
-  EC2              1          1     0
-  SW19             4          3     1
-
-PASS  raw minus live = 1, equal to the late visits in the ledger
-RESULT: PASS
+```bash
+docker compose down
+project="pageview-check-$(date +%s)"
+docker compose -p "$project" up --build -d --wait
+docker compose -p "$project" run --rm verify
+docker compose -p "$project" down -v
 ```
-
-If the laptop was too slow and a delivery crossed a boundary differently from the design, `verify` reports a
-**timing miss** and checks against the observed broker times instead.
 
 ## Change the traffic
 
-The generator schedules each visit two checkpoint intervals ahead. With ten-second checkpoints, allow about 20 seconds before the first ordinary visit, plus startup time. Heartbeats continue during warm-up. A checkpoint stores each planned timestamp before delivery, so restoring that checkpoint reproduces the same bytes and ID.
+The generator schedules each visit two checkpoint intervals ahead. With ten-second checkpoints, allow about 20 seconds for the first scheduled delivery plus up to 80 seconds for the startup check before regular traffic begins. Heartbeats continue during warm-up. A checkpoint stores each planned timestamp before delivery, so restoring that checkpoint reproduces the same bytes and ID.
 
 The generator job reads `TPS` (whole visits per second, 1 to 50, default 1), `LATE_PERCENT` (default 0.1), `LATE_DELAY_MINUTES` (whole minutes, 1 to 30, default 2), `DUPLICATE_PERCENT` (default 0.1) and `SEED` (default 1). Percentages are 0 to 100 with at most three decimals. Held-back visits wait in checkpointed state and keep their event time. Duplicates repeat the same `event_id` and bytes. Postcodes come from a curated catalogue of 269 districts with a skewed popularity, so there is a clear leader and a long tail. Invalid combinations, for example more than 20,000 visits pending at once, stop the job before it is submitted. `GRACE_SECONDS=5` is the aggregation wait.
 
@@ -75,9 +55,6 @@ TPS=5 LATE_PERCENT=10 DUPLICATE_PERCENT=10 docker compose run --rm admin submit 
 # without anomalies
 docker compose run --rm admin stop gen
 LATE_PERCENT=0 DUPLICATE_PERCENT=0 docker compose run --rm admin submit gen
-
-# a new fixture run
-docker compose run --rm fixture && docker compose run --rm verify
 ```
 
 A stopped generator also stops progress records, so the aggregation holds its last open minute until traffic returns. The dashboard and the `Generator job not running` alert show this.
@@ -95,7 +72,6 @@ Optional, with the AWS CLI installed. Run this in a subshell. Use an empty desti
   pageview_local_s3() { aws --endpoint-url=http://127.0.0.1:4566 s3 "$@"; }
   bucket=s3://pageview-streaming-local
   pageview_local_s3 ls "$bucket/" --recursive
-  pageview_local_s3 cp "$bucket/fixtures/latest.json" -
   mkdir -p out
   dest=$(mktemp -d out/recount.XXXXXXXX)
   pageview_local_s3 cp "$bucket/raw/" "$dest/raw/" --recursive
@@ -139,7 +115,7 @@ docker compose run --rm admin fresh raw         # forget saved state and resume 
 docker compose down
 ```
 
-This keeps the Kafka log, Flink state and local Terraform volume. The next `docker compose up --build -d --wait` tries to resume from retained state. **LocalStack Community loses the objects** when its container is removed. Export before shutdown. To discard all project volumes, including saved state and the Maven cache, use `docker compose down -v` only for a deliberate clean reset.
+This keeps the Kafka log, Flink state and local Terraform volume. The next `docker compose up --build -d --wait` tries to resume from retained state. **LocalStack Community loses the objects** when its container is removed. Export before shutdown. A restored generator may already have completed the probe, so use a [fresh project](#verify-the-startup-minute) to verify again if the old objects are gone. To discard all project volumes, including saved state and the Maven cache, use `docker compose down -v` only for a deliberate clean reset.
 
 Compose uses `SIGKILL` for the Flink containers because graceful shutdown of a non-HA session cluster
 deletes the jobs' checkpoints. Recovery assumes Kafka still has the checkpointed offsets. An abrupt
@@ -151,9 +127,9 @@ offset. Shut down Compose before switching off the laptop.
 | Level | What | How |
 |---|---|---|
 | Unit | Parser, cutoff at +4.999 s and +5.000 s, overdue gauge on restore, deduplication without a watermark, deterministic files and replay | Docker build or `mvn test` |
-| Pipeline | Six-delivery fixture and a burst of late visits with periodic watermarks disabled | `AggregationPipelineTest` |
+| Pipeline | Six scripted deliveries and a burst of late visits with periodic watermarks disabled | `AggregationPipelineTest` |
 | Integration | Kafka Testcontainers and Flink MiniCluster for all three jobs. Restore an open window with a new grace period and close it with only a heartbeat | `docker compose run --rm it` or `mvn verify -Pit` |
-| End to end | LocalStack S3 and DuckDB verification | `docker compose up --build -d --wait && docker compose run --rm fixture && docker compose run --rm verify` |
+| End to end | LocalStack S3 and DuckDB verification | `docker compose up --build -d --wait && docker compose run --rm verify` |
 | Recovery | stop one job with a savepoint under live traffic, peer keeps its job id, restored job publishes the paused minutes | `scripts/demo-independent-restart.sh` |
 
 CI (`.github/workflows/ci.yml`) runs the Java and integration tests, Terraform fmt/validate, the image build

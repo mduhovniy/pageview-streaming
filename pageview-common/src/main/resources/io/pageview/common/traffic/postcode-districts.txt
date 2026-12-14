@@ -1,7 +1,7 @@
 # Curated catalogue of allocated UK postcode districts (outward codes) used for synthetic traffic.
 # London districts are listed at district level: subdivided districts such as EC2A or SW1A map to EC2 and SW1.
 # The list is deliberately a well-known subset, not the full ONS directory. A regex alone cannot prove that a
-# district is allocated, so membership in this file is the rule. Keep EC2 and SW19: the fixture uses them.
+# district is allocated, so membership in this file is the rule. The pipeline tests use EC2 and SW19.
 E1
 E2
 E3

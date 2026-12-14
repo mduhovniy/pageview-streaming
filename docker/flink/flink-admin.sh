@@ -19,15 +19,8 @@ name_for() {
   case "$1" in
     raw) echo pageview-raw-stream ;;
     agg) echo pageview-postcode-agg-stream ;;
-    gen) echo pageview-generator ;;
+    gen) echo pageview-generator-stream ;;
     *) echo "unknown job '$1' (use raw, agg or gen)" >&2; exit 2 ;;
-  esac
-}
-
-jar_for() {
-  case "$1" in
-    gen) echo /opt/flink/usrlib/pageview-generator-stream.jar ;;
-    *) echo "/opt/flink/usrlib/$(name_for "$1").jar" ;;
   esac
 }
 
@@ -100,6 +93,10 @@ submit() {
     log "$name already active as $id, leaving it alone"
     return 0
   fi
+  # Preserve saved-state pointers on volumes created before the generator job acquired the -stream suffix.
+  if [[ "$job" == gen && ! -e "$DATA/jobs/$name" && -d "$DATA/jobs/${name%-stream}" ]]; then
+    mv "$DATA/jobs/${name%-stream}" "$DATA/jobs/$name"
+  fi
   mkdir -p "$DATA/jobs/$name"
   local args=(run -d -m "$JM")
   local rp=""
@@ -110,7 +107,7 @@ submit() {
   else
     log "$name starting without saved state"
   fi
-  out=$("$FLINK" "${args[@]}" "$(jar_for "$job")" 2>&1) || { echo "$out"; exit 1; }
+  out=$("$FLINK" "${args[@]}" "/opt/flink/usrlib/$name.jar" 2>&1) || { echo "$out"; exit 1; }
   id=$(echo "$out" | sed -n 's/.*JobID \([0-9a-f]*\).*/\1/p' | tail -1)
   [ -n "$id" ] || { echo "$out"; exit 1; }
   echo "$id" >> "$DATA/jobs/$name/job-ids"

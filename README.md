@@ -13,11 +13,10 @@ Allow about four CPUs and 8 GB of memory for Docker. From the repository root, r
 ```bash
 docker compose up --build -d --wait
 docker compose run --rm admin status
-docker compose run --rm fixture
 docker compose run --rm verify
 ```
 
-Check that all three jobs are running before starting the fixture. It stops the generator with a savepoint, sends six deliveries in a separate minute and resumes from the savepoint. Expect **five raw visits and four live visits**. One duplicate drops out of both totals. One SW19 visit arrives late and appears only in raw. The live result is EC2 = 1 and SW19 = 3.
+On a fresh start, the Flink generator tests one UTC minute before producing regular traffic. `verify` waits for the stored output and checks **five raw visits and four live visits**. Both consumers discard one duplicate. One late visit appears only in the archive. See [the startup check](docs/Local-Deployment.md#verify-the-startup-minute) for timing and how to repeat it.
 
 Open the [DuckDB dashboard](http://localhost:8082) for totals, the gap and the leading postcodes. It refreshes every 15 seconds. Select **Last 10 minutes** in [Grafana](http://localhost:3000) to compare the default lookback. Check [Flink](http://localhost:8081) for job health, [Prometheus](http://localhost:9090) for metrics and [Mailpit](http://localhost:8025) for local alerts. Stop the stack with `docker compose down`. Export any LocalStack objects you need first.
 

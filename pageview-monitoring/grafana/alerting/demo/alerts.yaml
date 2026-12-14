@@ -124,7 +124,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: '(sum(increase(flink_taskmanager_job_task_operator_numRecordsSendErrors{job_name="pageview_generator"}[1m])) or sum(increase(flink_taskmanager_job_task_operator_numRecordsOutErrors{job_name="pageview_generator"}[1m]))) >= 3'
+              expr: '(sum(increase(flink_taskmanager_job_task_operator_numRecordsSendErrors{job_name="pageview_generator_stream"}[1m])) or sum(increase(flink_taskmanager_job_task_operator_numRecordsOutErrors{job_name="pageview_generator_stream"}[1m]))) >= 3'
           - refId: C
             datasourceUid: __expr__
             model:
@@ -151,7 +151,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'absent(flink_jobmanager_job_uptime{job_name="pageview_generator"})'
+              expr: 'absent(flink_jobmanager_job_uptime{job_name="pageview_generator_stream"})'
           - refId: C
             datasourceUid: __expr__
             model:

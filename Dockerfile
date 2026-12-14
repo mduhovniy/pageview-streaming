@@ -9,13 +9,11 @@ FROM ${MAVEN_IMAGE} AS build
 WORKDIR /src
 COPY pom.xml ./
 COPY pageview-common/pom.xml pageview-common/
-COPY pageview-generator/pom.xml pageview-generator/
 COPY pageview-generator-stream/pom.xml pageview-generator-stream/
 COPY pageview-raw-stream/pom.xml pageview-raw-stream/
 COPY pageview-postcode-agg-stream/pom.xml pageview-postcode-agg-stream/
 COPY pageview-monitoring/pom.xml pageview-monitoring/
 COPY pageview-common/src pageview-common/src
-COPY pageview-generator/src pageview-generator/src
 COPY pageview-generator-stream/src pageview-generator-stream/src
 COPY pageview-raw-stream/src pageview-raw-stream/src
 COPY pageview-postcode-agg-stream/src pageview-postcode-agg-stream/src
@@ -23,8 +21,7 @@ COPY pageview-monitoring/src pageview-monitoring/src
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -ntp package \
  && mkdir /out \
- && cp pageview-generator/target/pageview-generator.jar \
-       pageview-generator-stream/target/pageview-generator-stream.jar \
+ && cp pageview-generator-stream/target/pageview-generator-stream.jar \
        pageview-raw-stream/target/pageview-raw-stream.jar \
        pageview-postcode-agg-stream/target/pageview-postcode-agg-stream.jar \
        pageview-monitoring/target/pageview-monitoring.jar \
@@ -43,10 +40,9 @@ CMD ["verify"]
 FROM ${FLINK_IMAGE} AS flink
 COPY --from=build --chown=flink:flink /out/pageview-generator-stream.jar /out/pageview-raw-stream.jar \
      /out/pageview-postcode-agg-stream.jar /opt/flink/usrlib/
-COPY --from=build --chown=flink:flink /out/pageview-generator.jar /opt/pageview/pageview-generator.jar
-COPY --chown=flink:flink docker/flink/flink-admin.sh docker/flink/fixture.sh /opt/pageview/
+COPY --chown=flink:flink docker/flink/flink-admin.sh /opt/pageview/
 USER root
-RUN chmod 0755 /opt/pageview/flink-admin.sh /opt/pageview/fixture.sh \
+RUN chmod 0755 /opt/pageview/flink-admin.sh \
  && mkdir -p /flink-data/checkpoints /flink-data/savepoints /flink-data/jobs \
  && chown -R flink:flink /flink-data
 USER flink

@@ -80,7 +80,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_jobmanager_job_uptime{job_name=\"pageview_generator\"} / 1000 or on() vector(0)",
+          "expr": "flink_jobmanager_job_uptime{job_name=\"pageview_generator_stream\"} / 1000 or on() vector(0)",
           "refId": "A",
           "instant": true
         }
@@ -135,7 +135,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_requested_tps{job_name=\"pageview_generator\"}",
+          "expr": "flink_taskmanager_job_task_operator_generator_requested_tps{job_name=\"pageview_generator_stream\"}",
           "refId": "A",
           "instant": true
         }
@@ -191,7 +191,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_late_percent_milli{job_name=\"pageview_generator\"} / 1000",
+          "expr": "flink_taskmanager_job_task_operator_generator_late_percent_milli{job_name=\"pageview_generator_stream\"} / 1000",
           "refId": "A",
           "instant": true
         }
@@ -246,7 +246,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_late_delay_minutes{job_name=\"pageview_generator\"}",
+          "expr": "flink_taskmanager_job_task_operator_generator_late_delay_minutes{job_name=\"pageview_generator_stream\"}",
           "refId": "A",
           "instant": true
         }
@@ -302,7 +302,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_duplicate_percent_milli{job_name=\"pageview_generator\"} / 1000",
+          "expr": "flink_taskmanager_job_task_operator_generator_duplicate_percent_milli{job_name=\"pageview_generator_stream\"} / 1000",
           "refId": "A",
           "instant": true
         }
@@ -361,7 +361,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_jobmanager_job_numRestarts{job_name=\"pageview_generator\"}",
+          "expr": "flink_jobmanager_job_numRestarts{job_name=\"pageview_generator_stream\"}",
           "refId": "A",
           "instant": true
         }
@@ -429,7 +429,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_visits{job_name=\"pageview_generator\"}",
+          "expr": "flink_taskmanager_job_task_operator_generator_visits{job_name=\"pageview_generator_stream\"}",
           "refId": "A",
           "instant": true
         }
@@ -484,7 +484,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_duplicates_injected{job_name=\"pageview_generator\"}",
+          "expr": "flink_taskmanager_job_task_operator_generator_duplicates_injected{job_name=\"pageview_generator_stream\"}",
           "refId": "A",
           "instant": true
         }
@@ -539,7 +539,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_delays_scheduled{job_name=\"pageview_generator\"}",
+          "expr": "flink_taskmanager_job_task_operator_generator_delays_scheduled{job_name=\"pageview_generator_stream\"}",
           "refId": "A",
           "instant": true
         }
@@ -594,7 +594,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_pending_delayed{job_name=\"pageview_generator\"}",
+          "expr": "flink_taskmanager_job_task_operator_generator_pending_delayed{job_name=\"pageview_generator_stream\"}",
           "refId": "A",
           "instant": true
         }
@@ -649,7 +649,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_generator_progress_records{job_name=\"pageview_generator\"}",
+          "expr": "flink_taskmanager_job_task_operator_generator_progress_records{job_name=\"pageview_generator_stream\"}",
           "refId": "A",
           "instant": true
         }
@@ -708,7 +708,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(flink_taskmanager_job_task_operator_numRecordsSendErrors{job_name=\"pageview_generator\"}) or sum(flink_taskmanager_job_task_operator_numRecordsOutErrors{job_name=\"pageview_generator\"}) or on() vector(0)",
+          "expr": "sum(flink_taskmanager_job_task_operator_numRecordsSendErrors{job_name=\"pageview_generator_stream\"}) or sum(flink_taskmanager_job_task_operator_numRecordsOutErrors{job_name=\"pageview_generator_stream\"}) or on() vector(0)",
           "refId": "A",
           "instant": true
         }
@@ -754,7 +754,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(flink_taskmanager_job_task_operator_generator_business_records{job_name=\"pageview_generator\"}[1m])",
+          "expr": "rate(flink_taskmanager_job_task_operator_generator_business_records{job_name=\"pageview_generator_stream\"}[1m])",
           "legendFormat": "business records/s",
           "refId": "A"
         },
@@ -763,7 +763,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(flink_taskmanager_job_task_operator_generator_duplicates_injected{job_name=\"pageview_generator\"}[1m])",
+          "expr": "rate(flink_taskmanager_job_task_operator_generator_duplicates_injected{job_name=\"pageview_generator_stream\"}[1m])",
           "legendFormat": "duplicates/s",
           "refId": "B"
         },
@@ -772,7 +772,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(flink_taskmanager_job_task_operator_generator_delayed_released{job_name=\"pageview_generator\"}[1m])",
+          "expr": "rate(flink_taskmanager_job_task_operator_generator_delayed_released{job_name=\"pageview_generator_stream\"}[1m])",
           "legendFormat": "delayed released/s",
           "refId": "C"
         },
@@ -781,7 +781,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(flink_taskmanager_job_task_operator_generator_progress_records{job_name=\"pageview_generator\"}[1m])",
+          "expr": "rate(flink_taskmanager_job_task_operator_generator_progress_records{job_name=\"pageview_generator_stream\"}[1m])",
           "legendFormat": "progress/s",
           "refId": "D"
         }
@@ -827,7 +827,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_jobmanager_job_lastCheckpointDuration{job_name=\"pageview_generator\"}",
+          "expr": "flink_jobmanager_job_lastCheckpointDuration{job_name=\"pageview_generator_stream\"}",
           "legendFormat": "generator",
           "refId": "A"
         }

@@ -13,10 +13,9 @@
 
     <modules>
         <module>pageview-common</module>
-        <module>pageview-generator</module>
+        <module>pageview-generator-stream</module>
         <module>pageview-raw-stream</module>
         <module>pageview-postcode-agg-stream</module>
-        <module>pageview-generator-stream</module>
         <module>pageview-monitoring</module>
     </modules>
 

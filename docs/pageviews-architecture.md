@@ -17,13 +17,12 @@ flowchart LR
     H --> E["Grafana alerts or CloudWatch and SNS"]
 ```
 
-The local cluster gives each job one slot. In EU-1 each job runs in a separate application. The Kafka path has passed the local fixture. The Kinesis path has passed adapter tests and awaits a managed run.
+The local cluster gives each job one slot. In EU-1 each job runs in a separate application. The Kafka path uses the same startup check as the managed job. The Kinesis path has passed adapter tests and awaits a managed run.
 
 | Module | Responsibility |
 | --- | --- |
 | `pageview-common` | Event contract, transport envelopes, source positions, deduplication and conditional storage writes |
-| `pageview-generator-stream` | Continuous rate-limited Flink source and Kafka or Kinesis sink |
-| `pageview-generator` | Local Kafka topic setup, six-delivery fixture and broker acknowledgement ledger |
+| `pageview-generator-stream` | Startup probe and continuous rate-limited Flink traffic to Kafka or Kinesis |
 | `pageview-raw-stream` | Original bytes, UTC arrival hours and guarded updates |
 | `pageview-postcode-agg-stream` | Arrival cutoff, event-time windows and sorted output |
 | `pageview-monitoring` | Shared DuckDB queries, HTTP dashboard, watcher and Lambda handlers |
@@ -60,12 +59,12 @@ Keep a checkpointed, nondecreasing watermark. Test small backwards jumps and a j
 
 At one slot the generator queues source indexes and timestamps two checkpoint intervals ahead. It releases only entries covered by a completed checkpoint. Timers drain committed entries and keep progress flowing during quiet intervals. A restart reuses saved times. New indexes use the current clock after recovery. The queue stops the job at 20,000 pending plans if checkpoints stall. The two consumers still deduplicate independently within their configured horizon. A fresh start without state has a new run salt.
 
-In AWS the first minute tests the configured cutoff with four distinct visits, one byte-identical duplicate and a fifth distinct visit delivered after cutoff. The generator selects a UTC minute whose deadline is near, accounting for grace. Shared dashboards separate this probe from live totals using the reported probe minute. The regular traffic controls take effect after the probe.
+Locally and in AWS, the first minute tests the configured cutoff with four distinct visits, one byte-identical duplicate and a fifth distinct visit delivered after cutoff. The generator selects a UTC minute whose deadline is near, accounting for grace. Shared dashboards separate this probe from live totals using the reported probe minute. The regular traffic controls take effect after the probe.
 
 
-- Use [`DataGeneratorSource`](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/datagen/) in streaming mode with `RateLimiterStrategy.perSecond(tps)`, a very large bounded count such as `Long.MAX_VALUE` and parallelism one. The controller ends the demo. The source must not stop after a fixture or a fixed number of live minutes.
+- Use [`DataGeneratorSource`](https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/datagen/) in streaming mode with `RateLimiterStrategy.perSecond(tps)`, a very large bounded count such as `Long.MAX_VALUE` and parallelism one. The controller ends the demo. The source continues after the startup probe until the operator or controller stops it.
 - For each original visit, choose the late and duplicate flags independently. Use reproducible IDs and payload bytes across retries. Store pending visits, chosen times and flags in checkpointed state. Use processing-time timers to release delayed visits without blocking the source. Duplicate at release with the exact ID, payload and timestamp. Network retries still require consumer deduplication. Keep a progress signal during quiet intervals.
-- Sample a broad, seeded catalogue of [UK postcode districts](https://www.ons.gov.uk/methodology/geography/ukgeographies/postalgeography). A [faker library](https://www.datafaker.net/documentation/getting-started/) can generate candidate postcodes. Normalize case and spaces, extract the outward part and validate its shape and catalogue membership. A regex alone cannot prove allocation. Preserve `EC2` and `SW19` for the fixture and keep arbitrary postcodes out of metric labels.
+- Sample a broad, seeded catalogue of [UK postcode districts](https://www.ons.gov.uk/methodology/geography/ukgeographies/postalgeography). A [faker library](https://www.datafaker.net/documentation/getting-started/) can generate candidate postcodes. Normalize case and spaces, extract the outward part and validate its shape and catalogue membership. A regex alone cannot prove allocation. Keep arbitrary postcodes out of metric labels.
 - Supply the [workflow parameters](AWS-Deployment.md#inputs) to the generator and `grace_seconds` to aggregation. Both consumers maintain independent one-hour event-ID deduplication. A new ID with the same payload is a distinct visit. Reject when `arrival_ms >= minute_end_ms + grace_seconds × 1000`. Test the exact millisecond either side. Preserve late visits in raw.
 
 ## Output layout
@@ -73,7 +72,6 @@ In AWS the first minute tests the configured cutoff with four distinct visits, o
 ```text
 raw/year=2026/day=12-12/hour-10.ndjson              one object per UTC broker-arrival hour, refreshed every 15 s
 agg/year=2026/day=12-12/hour=10/minute-04.ndjson    one object per populated UTC event minute, written once
-fixtures/latest.json                                ledger of the last fixture run (used by verify)
 ```
 
 An aggregate object contains one row per postcode, sorted by postcode.

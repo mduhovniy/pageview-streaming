@@ -17,7 +17,6 @@ public final class OutputLayout {
 
     public static final String RAW_PREFIX = "raw/";
     public static final String AGG_PREFIX = "agg/";
-    public static final String FIXTURE_PREFIX = "fixtures/";
 
     public static final long MINUTE_MS = 60_000L;
     public static final long HOUR_MS = 3_600_000L;

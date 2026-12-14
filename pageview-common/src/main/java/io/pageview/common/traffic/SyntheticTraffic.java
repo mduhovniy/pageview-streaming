@@ -48,6 +48,11 @@ public final class SyntheticTraffic {
         return new Planned(eventId(salt, index), userId, postcode, page, late, duplicate);
     }
 
+    /** Reproducible startup visits use negative indexes, separate from the continuous sequence. */
+    public Planned probeVisit(long minuteMillis, int ordinal) {
+        return plan(minuteMillis, -ordinal);
+    }
+
     /** A version-4 shaped UUID derived from the run salt and the index. */
     public static UUID eventId(long salt, long index) {
         long msb = mix(salt, index);

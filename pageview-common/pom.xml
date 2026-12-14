@@ -44,7 +44,7 @@
             <artifactId>slf4j-api</artifactId>
         </dependency>
 
-        <!-- Flink and connector classes are used only by the jobs; the standalone fixture generator never loads them. -->
+        <!-- Only the streaming jobs need Flink and the connectors. -->
         <dependency>
             <groupId>org.apache.flink</groupId>
             <artifactId>flink-streaming-java</artifactId>

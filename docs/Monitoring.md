@@ -97,6 +97,10 @@ Six deliveries include one duplicate. A positive difference can include late vis
 
 ## Local alerts and AWS equivalents
 
+Grafana sends mail only to the local Mailpit inbox. **Action needed** gives the rule, affected job, observation, threshold and next check. For example, a duplicate spike might read “10% duplicates in 5m (limit 5%).” A missing heartbeat gives its duration. **Cleared** means the alert stopped firing. Verify fresh samples and advancing checkpoints since missing data can also clear a rule. Grafana uses query `A` for the measurement and expression `C` for the yes/no decision. Those internal references stay out of the message.
+
+In EU-1 the standard CloudWatch email includes the alarm description, threshold and state change. The failure alarm points to Step Functions, the destroy worker and the run receipt. An `OK` transition means no new failures in the evaluation period. Only the receipt, empty inventory and released lease establish cleanup.
+
 ```bash
 ALERT_PROFILE=demo docker compose up -d grafana
 scripts/demo-independent-restart.sh 75 agg
@@ -136,4 +140,4 @@ The monitor and dashboard use the same ARM64 deployment JAR and different roles.
 
 Seven run alarms cover three application health signals, monitor failures, missing monitor invocations, overdue windows and stream iterator age. A durable alarm watches failed controller executions. Confirm the SNS subscription separately from the budget recipient. The aggregation application publishes [custom metrics](https://docs.aws.amazon.com/managed-flink/latest/java/monitoring-metrics-custom.html) for duplicates, late and invalid deliveries. Counts can reset on recovery. Missing measurements display as unknown. An expected raw/live gap alone is not an alarm.
 
-Follow the [AWS stop and restore drill](AWS-Deployment.md#stop-and-restore-one-job). Expect raw growth, aggregation outage, backlog replay, a fresh checked minute and a recovery notification. Record transition times and any unexplained discrepancy. The first live test still needs to establish end-to-end alarm delivery and real metric dimensions.
+Follow the [AWS stop and restore drill](AWS-Deployment.md#stop-and-restore-one-job). Expect raw growth, aggregation outage, backlog replay, a fresh checked minute and a recovery notification. Record transition times and any unexplained discrepancy. The first rollout verified alarm and recovery transitions to SNS. Check actual job metrics and inbox delivery in the timed drill.

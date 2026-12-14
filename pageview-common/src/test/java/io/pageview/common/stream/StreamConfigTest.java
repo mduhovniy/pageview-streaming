@@ -59,7 +59,7 @@ class StreamConfigTest {
     }
 
     @Test
-    void awsProfileIsPinnedToIreland() {
+    void awsProfileIsPinnedToEu1() {
         assertThatThrownBy(() -> source(Map.of("STREAM_BACKEND", "kinesis",
                 "KINESIS_STREAM_ARN", "arn:aws:kinesis:eu-west-2:123456789012:stream/s")))
                 .hasMessageContaining("eu-west-1");

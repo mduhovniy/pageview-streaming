@@ -104,7 +104,7 @@ resource "aws_iam_policy" "demo_boundary" {
 
 data "aws_iam_policy_document" "worker" {
   statement {
-    sid         = "IrelandOnly"
+    sid         = "EU1Only"
     effect      = "Deny"
     not_actions = ["iam:*", "sts:*"]
     resources   = ["*"]

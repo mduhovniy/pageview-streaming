@@ -1,6 +1,6 @@
 # Implementation plan
 
-The [local pipeline](Local-Deployment.md) runs on Kafka. The [Ireland deployment](AWS-Deployment.md) uses Kinesis, three single-slot Managed Flink applications and DuckDB on Lambda. Use the checks below to decide when the managed demo is ready.
+The [local pipeline](Local-Deployment.md) runs on Kafka. The [EU-1 deployment](AWS-Deployment.md) uses Kinesis, three single-slot Managed Flink applications and DuckDB on Lambda. Use the checks below to decide when the managed demo is ready.
 
 ## Delivery and acceptance
 
@@ -10,8 +10,8 @@ The [local pipeline](Local-Deployment.md) runs on Kafka. The [Ireland deployment
 | 2. Separate transport from counting | Passed locally | Kafka and Kinesis adapters pass the same envelope tests. Mixed settings fail at startup. Verify real shard arrival timestamps and reader lag in stage 6. |
 | 3. Run the generator on Flink | Passed locally | `DataGeneratorSource` drives a single slot. Restore tests cover the pending queue, visit IDs, timestamps, grace period and duplicate bytes. |
 | 4. Share the dashboard | Passed locally | The [DuckDB recount](Monitoring.md) shows live counts, late visits and provisional minutes. Compare aligned UTC windows against Grafana. |
-| 5. Prepare access and releases | Planned, awaiting approval | Review the [39 proposed additions](AWS-Foundation.md). After approval, migrate state, test delegated recovery, confirm notifications, protect the environment and publish an approved release. |
-| 6. Verify the complete AWS cycle | Pending stage 5 | Run with `teardown=true`. Require advancing checkpoints, a known minute, both public routes, a successful destroy receipt, empty state and an independent inventory. Verify the same path on an approved merge. |
+| 5. Prepare access and releases | Foundation deployed | The first [foundation apply](AWS-Foundation.md) created 39 resources. State uses encrypted, versioned S3. The protected environment and short-lived dispatch role worked. Confirm the exact workflow name and approved digest for each new release. |
+| 6. Verify a complete AWS cycle | Repeat after fixes | The first rollout failed during consumer startup and API stage creation. Destroy removed all 35 recorded resources. Independent checks confirmed cleanup after the controller lacked snapshot pagination. Require three running jobs, advancing checkpoints, the five-to-four probe, both routes, empty inventory and an automatic `destroyed` receipt before a timed run. |
 | 7. Rehearse the live demo | Pending stage 6 | Start a timed run. [Stop and restore aggregation](AWS-Deployment.md#stop-and-restore-one-job), check peer progress, alert delivery and recovery, then verify cleanup at the original deadline. |
 
 ## Failure cases to exercise

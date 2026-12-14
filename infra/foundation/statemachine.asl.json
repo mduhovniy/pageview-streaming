@@ -134,7 +134,11 @@
         "Payload": { "action": "verify", "run_id.$": "$.result.admit.run_id" }
       },
       "ResultPath": null,
-      "Retry": [{ "ErrorEquals": ["States.ALL"], "IntervalSeconds": 15, "MaxAttempts": 4, "BackoffRate": 2.0 }],
+      "Comment": "Deleted Flink applications can remain in the tag index for minutes. Keep the lease until every inventory is empty.",
+      "Retry": [
+        { "ErrorEquals": ["Blocked"], "IntervalSeconds": 15, "MaxAttempts": 10, "BackoffRate": 2.0, "MaxDelaySeconds": 90 },
+        { "ErrorEquals": ["States.ALL"], "IntervalSeconds": 15, "MaxAttempts": 4, "BackoffRate": 2.0 }
+      ],
       "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "CleanupFailed" }],
       "Next": "ResolveOutcome"
     },

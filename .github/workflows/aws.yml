@@ -47,9 +47,9 @@ jobs:
     timeout-minutes: 60
     env:
       TF_IN_AUTOMATION: "1"
-      TF_VAR_expected_account_id: ${{ vars.PAGEVIEW_AWS_ACCOUNT_ID }}
-      TF_VAR_alarm_topic_arn: ${{ vars.ALARM_TOPIC_ARN }}
-      TF_VAR_permissions_boundary_arn: ${{ vars.WORKLOAD_BOUNDARY_ARN }}
+      TF_VAR_expected_account_id: ${{ secrets.PAGEVIEW_AWS_ACCOUNT_ID }}
+      TF_VAR_alarm_topic_arn: ${{ secrets.ALARM_TOPIC_ARN }}
+      TF_VAR_permissions_boundary_arn: ${{ secrets.WORKLOAD_BOUNDARY_ARN }}
     steps:
       - name: Fetch main and reject stale dispatches
         env:
@@ -79,15 +79,15 @@ jobs:
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           aws-region: eu-west-1
-          role-to-assume: arn:aws:iam::${{ vars.PAGEVIEW_AWS_ACCOUNT_ID }}:role/pageview-deploy-eu1
-          allowed-account-ids: ${{ vars.PAGEVIEW_AWS_ACCOUNT_ID }}
+          role-to-assume: arn:aws:iam::${{ secrets.PAGEVIEW_AWS_ACCOUNT_ID }}:role/pageview-deploy-eu1
+          allowed-account-ids: ${{ secrets.PAGEVIEW_AWS_ACCOUNT_ID }}
           role-session-name: deployment-${{ github.run_id }}
           unset-current-credentials: true
           mask-aws-account-id: true
 
       - name: Open the EU-1 state
         env:
-          STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
         run: |
           terraform -chdir=infra/aws init -input=false -lockfile=readonly \
             -backend-config="bucket=${STATE_BUCKET:?}" \

@@ -1,6 +1,6 @@
 # AWS EU-1 deployment
 
-The repository owner starts [AWS EU-1 Deployment](../.github/workflows/aws.yml) from `main` in `eu-west-1`. The workflow manages a single Terraform workload using a persistent S3 state key. Pull requests and merges run CI only.
+The repository owner starts [AWS EU-1 Deployment](../.github/workflows/aws.yml) from `main` in `eu-west-1`. Only `main` can deploy. GitHub always shows the **Use workflow from** branch selector for manual runs, but a run from any other branch is skipped. The workflow manages a single Terraform workload using a persistent S3 state key. Pull requests and merges run CI only.
 
 | Goal | Action | What remains |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ The repository owner starts [AWS EU-1 Deployment](../.github/workflows/aws.yml) 
 ## Deploy
 
 1. Wait for CI on the merged `main` commit. Confirm the [environment and account prerequisites](Cloud-Security.md#account-prerequisites), remaining credits and regional access to three Managed Flink applications. GitHub authenticates with OIDC. You can close the laptop once the run starts.
-2. In **Actions → AWS EU-1 Deployment → Run workflow**, select `main`, leave **destroy** unchecked and keep the [defaults](#inputs) for the first run. Choose **Run workflow**. If `main` changed before the fetch, dispatch a new run for its current revision.
+2. In **Actions → AWS EU-1 Deployment → Run workflow**, keep `main` in **Use workflow from**, leave **destroy** unchecked and keep the [defaults](#inputs) for the first run. Choose **Run workflow**. If `main` changed before the fetch, dispatch a new run for its current revision.
 3. Follow the job log. Docker builds three job JARs and one shared Lambda package. A size and architecture check runs before AWS sign-in. Terraform opens the private S3 state, then applies [the entire stack](../infra/aws).
 4. On first creation, the single Kinesis shard and storage precede the applications. The raw and aggregation readers start before the generator. The generator also waits for the monitoring resources. The workflow checks the four S3 packages, resumes any stopped applications in reader-first order and checks all three are `RUNNING`.
 5. In the AWS console, select `eu-west-1` and open **API Gateway → APIs → pv-eu1-dashboard → Stages → `$default`**. Open the invoke URL for the dashboard and append `/snapshot` for the JSON response. On a fresh stream, allow for checkpoints, the minute boundary, grace and a monitor refresh. The startup check sends six deliveries. Both readers discard one duplicate. The archive includes one late visit, so expect `probe.raw = 5` and `probe.live = 4`. A restored generator skips a completed check.
@@ -25,7 +25,7 @@ The repository owner starts [AWS EU-1 Deployment](../.github/workflows/aws.yml) 
 | Input | Default | Meaning |
 | --- | ---: | --- |
 | `destroy` | false | Delete the workload and all its data. Skip the build and ignore every traffic input. |
-| `tps` | 1 | Whole original visits per second, 1–50 |
+| `tps` | 1 | Whole original visits per second, 1–1000. One shard accepts 1,000 records per second, so deliveries above that, such as duplicates at 1000 TPS, are throttled and retried |
 | `late_percent` | 0.1 | Percentage of original visits held back |
 | `late_delay_minutes` | 2 | Whole minutes to hold delayed visits, 1–30 |
 | `duplicate_percent` | 0.1 | Percentage sent twice with identical ID and bytes |

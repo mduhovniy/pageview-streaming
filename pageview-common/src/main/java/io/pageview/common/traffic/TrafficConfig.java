@@ -9,7 +9,8 @@ import java.math.BigDecimal;
 public record TrafficConfig(int tps, double latePercent, int lateDelayMinutes, double duplicatePercent, long seed)
         implements Serializable {
 
-    public static final int MAX_TPS = 50;
+    /** One provisioned Kinesis shard accepts up to 1,000 records per second. */
+    public static final int MAX_TPS = 1000;
     public static final int MAX_DELAY_MINUTES = 30;
     /** Largest expected delayed queue: deliveries per second × late share × delay. */
     public static final long MAX_PENDING_DELAYED = 20_000;

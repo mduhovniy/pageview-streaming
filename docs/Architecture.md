@@ -44,7 +44,7 @@ Each reader remembers the first arrival of an event ID for one hour. A retry kee
 
 The [traffic settings](Deployment-Local.md#change-the-traffic) default to one visit per second. The generator delays 0.1% of visits by two minutes and independently duplicates 0.1%. A retry travels with its original.
 
-* [VisitSchedule](../pageview-generator-stream/src/main/java/io/pageview/generator/stream/VisitSchedule.java) plans each source index two checkpoint intervals ahead. Only a completed checkpoint releases it. Replaying a scheduled visit with the same seed and saved salt reproduces its timestamp, ID and bytes.
+* [VisitSchedule](../pageview-generator-stream/src/main/java/io/pageview/generator/stream/VisitSchedule.java) plans each source index two checkpoint intervals ahead. Only a completed checkpoint releases it. The queue normally holds about 20 seconds of visits. If checkpoints stop, the job fails once it holds two minutes of visits, with a floor of 20,000 entries. Replaying a scheduled visit with the same seed and saved salt reproduces its timestamp, ID and bytes.
 * [VisitShaper](../pageview-generator-stream/src/main/java/io/pageview/generator/stream/VisitShaper.java) uses timers for delayed visits. If no visit went out in the last second, it sends a heartbeat so the readers can advance time. A stopped generator can leave the last minute open.
 * The [269 synthetic postcodes](../pageview-common/src/main/resources/io/pageview/common/traffic/postcodes.txt) are ordered by popularity. Squaring a uniform draw favours the first few. The full postcode is the grouping key, so `EH4 3YE` and `EH4 3YF` count separately. Only the local metric groups unfamiliar postcodes under `other`.
 

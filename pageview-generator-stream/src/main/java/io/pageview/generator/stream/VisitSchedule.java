@@ -19,9 +19,12 @@ final class VisitSchedule {
     private final ListState<Tuple2<Long, Long>> saved;
     private final ArrayDeque<Tuple2<Long, Long>> queue = new ArrayDeque<>();
     private final TreeMap<Long, Long> captured = new TreeMap<>();
+    private final int capacity;
     private long committed = -1;
 
-    VisitSchedule(FunctionInitializationContext context) throws Exception {
+    /** {@code capacity} bounds the queue if checkpoints stop completing. */
+    VisitSchedule(FunctionInitializationContext context, int capacity) throws Exception {
+        this.capacity = capacity;
         saved = context.getOperatorStateStore().getListState(
                 new ListStateDescriptor<>("visit-clock", Types.TUPLE(Types.LONG, Types.LONG)));
         for (var entry : saved.get()) {
@@ -31,7 +34,7 @@ final class VisitSchedule {
     }
 
     void add(long index, long time) {
-        if (queue.size() >= 20_000) {
+        if (queue.size() >= capacity) {
             throw new IllegalStateException("Checkpoints are not advancing. Visit schedule is full.");
         }
         queue.addLast(Tuple2.of(index, time));

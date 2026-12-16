@@ -30,32 +30,35 @@ public final class PageviewSink {
     private PageviewSink() {
     }
 
-    public static Sink<OutgoingRecord> build(StreamConfig c) {
-        return switch (c.backend()) {
-            case KAFKA -> kafka(c);
-            case KINESIS -> kinesis(c);
-        };
+    public static Sink<OutgoingRecord> build(StreamConfig stream) {
+        if (stream instanceof StreamConfig.Kafka kafka) {
+            return kafka(kafka);
+        }
+        if (stream instanceof StreamConfig.Kinesis kinesis) {
+            return kinesis(kinesis);
+        }
+        throw new IllegalStateException("Unsupported stream configuration");
     }
 
-    static KafkaSink<OutgoingRecord> kafka(StreamConfig c) {
+    private static KafkaSink<OutgoingRecord> kafka(StreamConfig.Kafka kafka) {
         Properties p = new Properties();
         p.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
         p.put(ProducerConfig.ACKS_CONFIG, "all");
         p.put(ProducerConfig.LINGER_MS_CONFIG, "0");
         p.put(ProducerConfig.CLIENT_ID_CONFIG, "pageview-generator-stream");
-        p.putAll(c.kafkaProperties());
+        p.putAll(kafka.properties());
         return KafkaSink.<OutgoingRecord>builder()
-                .setBootstrapServers(c.kafkaBootstrap())
+                .setBootstrapServers(kafka.bootstrapServers())
                 .setKafkaProducerConfig(p)
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
-                .setRecordSerializer(new KafkaSerializer(c.kafkaTopic()))
+                .setRecordSerializer(new KafkaSerializer(kafka.topic()))
                 .build();
     }
 
-    static KinesisStreamsSink<OutgoingRecord> kinesis(StreamConfig c) {
+    private static KinesisStreamsSink<OutgoingRecord> kinesis(StreamConfig.Kinesis kinesis) {
         return KinesisStreamsSink.<OutgoingRecord>builder()
-                .setStreamArn(c.kinesisStreamArn())
-                .setKinesisClientProperties(kinesisClientProperties(c))
+                .setStreamArn(kinesis.streamArn())
+                .setKinesisClientProperties(kinesisClientProperties(kinesis))
                 .setSerializationSchema(r -> r.value)
                 .setPartitionKeyGenerator(OutgoingRecord::kinesisPartitionKey)
                 .setFailOnError(false)
@@ -68,12 +71,12 @@ public final class PageviewSink {
                 .build();
     }
 
-    static Properties kinesisClientProperties(StreamConfig c) {
+    private static Properties kinesisClientProperties(StreamConfig.Kinesis kinesis) {
         Properties p = new Properties();
-        p.setProperty(AWSConfigConstants.AWS_REGION, c.kinesisRegion());
-        if (c.kinesisEndpoint() != null) {
+        p.setProperty(AWSConfigConstants.AWS_REGION, kinesis.region());
+        if (kinesis.endpoint() != null) {
             // The local emulator speaks plain HTTP/1.1.
-            p.setProperty(AWSConfigConstants.AWS_ENDPOINT, c.kinesisEndpoint());
+            p.setProperty(AWSConfigConstants.AWS_ENDPOINT, kinesis.endpoint());
             p.setProperty(AWSConfigConstants.HTTP_PROTOCOL_VERSION, "HTTP1_1");
         }
         return p;

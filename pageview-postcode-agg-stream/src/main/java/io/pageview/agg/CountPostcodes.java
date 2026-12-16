@@ -7,7 +7,6 @@ import org.apache.flink.util.Collector;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.TreeMap;
 
 /** Each minute stores one counter per postcode. Individual visits are never buffered. */
 final class CountPostcodes implements AggregateFunction<VisitEvent, Map<String, Long>, Map<String, Long>> {
@@ -19,7 +18,7 @@ final class CountPostcodes implements AggregateFunction<VisitEvent, Map<String, 
 
     @Override
     public Map<String, Long> add(VisitEvent visit, Map<String, Long> counts) {
-        counts.merge(visit.postcode, 1L, Long::sum);
+        counts.merge(visit.postcode(), 1L, Long::sum);
         return counts;
     }
 
@@ -34,14 +33,11 @@ final class CountPostcodes implements AggregateFunction<VisitEvent, Map<String, 
         return left;
     }
 
-    /** Flink passes the single aggregate for this window. Sort once, when the minute closes. */
+    /** Flink passes one aggregate when the window closes. */
     record ToMinute(long graceMillis) implements WindowFunction<Map<String, Long>, MinuteResult, Long, TimeWindow> {
         @Override
         public void apply(Long start, TimeWindow window, Iterable<Map<String, Long>> result, Collector<MinuteResult> out) {
-            var sorted = new TreeMap<>(result.iterator().next());
-            out.collect(new MinuteResult(start, window.getEnd() + graceMillis,
-                    sorted.keySet().toArray(String[]::new),
-                    sorted.values().stream().mapToLong(Long::longValue).toArray()));
+            out.collect(new MinuteResult(start, window.getEnd() + graceMillis, result.iterator().next()));
         }
     }
 }

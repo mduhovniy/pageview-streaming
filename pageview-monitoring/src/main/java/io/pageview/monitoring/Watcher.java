@@ -16,25 +16,12 @@ import org.slf4j.LoggerFactory;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * Optional live checker. Every interval it recounts recently closed minutes from raw with DuckDB and exposes
- * a few gauges. The main dashboards do not depend on it. Closed minute files are cached; raw hour snapshots are
- * re-fetched each round in a single GET.
- *
- * <p>With a {@link SnapshotBuilder} it also publishes {@code monitor/latest.json} each round and serves the read-only
- * dashboard ({@code GET /} and {@code GET /snapshot} only) on its own listener. Compose publishes that listener on
- * the host loopback interface only.
- */
+/** Each refresh shares one DuckDB recount between the local Prometheus gauges and the dashboard. */
 public final class Watcher {
 
     private static final Logger LOG = LoggerFactory.getLogger(Watcher.class);
@@ -52,12 +39,6 @@ public final class Watcher {
     private final Counter errors;
     private final Counter snapshotErrors;
     private SnapshotBuilder snapshots;
-    private final Map<String, byte[]> closedMinuteCache = new LinkedHashMap<>(64, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, byte[]> e) {
-            return size() > 120;
-        }
-    };
 
     public Watcher(ObjectStore store, Duration interval, int lookbackMinutes) {
         this.store = store;
@@ -120,77 +101,53 @@ public final class Watcher {
                 errors.increment();
                 LOG.warn("watch round failed: {}", e.toString());
             }
-            publishSnapshot();
             Thread.sleep(interval.toMillis());
         }
     }
 
-    void round() throws Exception {
+    private void round() throws Exception {
         long now = System.currentTimeMillis();
-        Path tmp = Files.createTempDirectory("watch");
-        Map<String, Path> rawFiles = new LinkedHashMap<>();
-        try (DuckChecks duck = new DuckChecks()) {
-            // The aggregate can arrive before the next 15 s raw refresh. Allow one full minute to settle.
-            for (int i = lookbackMinutes + 1; i >= 2; i--) {
-                long minute = OutputLayout.minuteStart(now) - i * OutputLayout.MINUTE_MS;
-                String aggKey = OutputLayout.aggMinuteKey(minute);
-                byte[] agg = closedMinuteCache.get(aggKey);
-                if (agg == null) {
-                    agg = store.get(aggKey).map(ObjectStore.StoredObject::body).orElse(null);
-                    if (agg == null) {
-                        continue;
-                    }
-                    closedMinuteCache.put(aggKey, agg);
-                }
-                // Visits of this minute may have arrived in this hour or the next.
-                List<Path> raws = new ArrayList<>();
-                for (long h : new long[]{OutputLayout.hourStart(minute), OutputLayout.hourStart(minute + OutputLayout.HOUR_MS)}) {
-                    String rawKey = OutputLayout.rawHourKey(h);
-                    Path p = rawFiles.computeIfAbsent(rawKey, k -> store.get(k)
-                            .map(o -> write(tmp, k, o.body())).orElse(null));
-                    if (p != null) {
-                        raws.add(p);
-                    }
-                }
-                Path aggPath = DuckChecks.download(agg, tmp, aggKey);
-                long gap = 0;
-                for (DuckChecks.Row r : duck.compareMinute(raws, aggPath, minute / 1000)) {
-                    gap += r.gap();
-                    if (r.gap() < 0) {
-                        negativeGaps.increment();
-                        LOG.warn("minute {} postcode has more live than raw views", aggKey);
-                    }
-                }
-                checks.increment();
-                lastCheckedMinute.set(minute / 1000);
-                lastRows.set(duck.aggRowCount(aggPath));
-                lastGap.set(gap);
+        int history = lookbackMinutes + 1; // Metrics allow an extra minute for the raw refresh.
+        if (snapshots != null) {
+            history = Math.max(history, snapshots.lookbackMinutes());
+        }
+        List<DuckChecks.Minute> minutes;
+        try (var duck = new DuckChecks()) {
+            minutes = duck.read(store, now, history);
+        } catch (Exception e) {
+            if (snapshots != null) {
+                snapshotErrors.increment();
             }
-        } finally {
-            DuckChecks.deleteDownloads(tmp);
+            throw e;
+        }
+        updateMetrics(minutes, now);
+        if (snapshots != null) {
+            try {
+                SnapshotPublisher.publish(store, snapshots.build(now, minutes));
+            } catch (Exception e) {
+                snapshotErrors.increment();
+                LOG.warn("snapshot failed: {}", e.toString());
+            }
+        }
+    }
+
+    private void updateMetrics(List<DuckChecks.Minute> minutes, long now) {
+        long until = OutputLayout.minuteStart(now) - OutputLayout.MINUTE_MS;
+        long from = until - lookbackMinutes * OutputLayout.MINUTE_MS;
+        for (var minute : minutes) {
+            if (!minute.published() || minute.start() < from || minute.start() >= until) {
+                continue;
+            }
+            long deficits = minute.rows().stream().filter(row -> row.gap() < 0).count();
+            if (deficits > 0) {
+                negativeGaps.increment(deficits);
+                LOG.warn("{} postcodes have more live than raw views in {}", deficits, OutputLayout.isoSeconds(minute.start()));
+            }
+            checks.increment();
+            lastCheckedMinute.set(minute.start() / 1000);
+            lastRows.set(minute.rows().stream().filter(row -> row.liveViews() > 0).count());
+            lastGap.set(minute.rawViews() - minute.liveViews());
         }
         lastRunSeconds.set(Instant.now().getEpochSecond());
-    }
-
-    void publishSnapshot() {
-        if (snapshots == null) {
-            return;
-        }
-        try {
-            SnapshotPublisher.Outcome o = SnapshotPublisher.publish(store, snapshots.build());
-            LOG.debug("snapshot {}", o);
-        } catch (Exception e) {
-            // The previous good snapshot stays visible and ages; the page shows it as stale.
-            snapshotErrors.increment();
-            LOG.warn("snapshot failed: {}", e.toString());
-        }
-    }
-
-    private static Path write(Path dir, String key, byte[] body) {
-        try {
-            return DuckChecks.download(body, dir, key);
-        } catch (java.io.IOException e) {
-            throw new java.io.UncheckedIOException(e);
-        }
     }
 }

@@ -32,16 +32,15 @@ public final class GeneratorJob {
     }
 
     public static void main(String[] args) throws Exception {
-        Settings s = Settings.fromEnvironment(args);
-        // Validate everything before touching the cluster.
-        StreamConfig stream = StreamConfig.from(s, StreamConfig.Role.SINK, null);
-        TrafficConfig traffic = TrafficConfig.from(s);
-        LOG.info("generator {} tps={} late_percent={} late_delay_minutes={} duplicate_percent={}", stream.describe(),
-                traffic.tps(), traffic.latePercent(), traffic.lateDelayMinutes(), traffic.duplicatePercent());
-        StreamExecutionEnvironment env = JobSetup.environment(s);
-        int probeGrace = s.getInt("probe.grace.seconds", -1);
-        build(env, traffic, PageviewSink.build(stream), probeGrace);
-        env.execute(s.get("job.name", JOB_NAME));
+        Settings settings = Settings.fromEnvironment(args);
+        StreamConfig stream = StreamConfig.from(settings);
+        TrafficConfig traffic = TrafficConfig.from(settings);
+        LOG.info("generator backend={} tps={} late_percent={} late_delay_minutes={} duplicate_percent={}",
+                settings.require("STREAM_BACKEND"), traffic.tps(), traffic.latePercent(), traffic.lateDelayMinutes(),
+                traffic.duplicatePercent());
+        StreamExecutionEnvironment env = JobSetup.environment(settings);
+        build(env, traffic, PageviewSink.build(stream), settings.getInt("probe.grace.seconds", -1));
+        env.execute(settings.get("job.name", JOB_NAME));
     }
 
     private static void build(StreamExecutionEnvironment env, TrafficConfig traffic,

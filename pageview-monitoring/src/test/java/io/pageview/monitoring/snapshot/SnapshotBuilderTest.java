@@ -23,16 +23,16 @@ class SnapshotBuilderTest {
 
     // 10:05:40 UTC. Lookback covers 09:55 .. 10:04.
     private static final long NOW = Instant.parse("2026-12-12T10:05:40Z").toEpochMilli();
-    private static final long M0402 = Instant.parse("2026-12-12T10:02:00Z").toEpochMilli();
-    private static final long M0403 = Instant.parse("2026-12-12T10:03:00Z").toEpochMilli();
-    private static final long M0404 = Instant.parse("2026-12-12T10:04:00Z").toEpochMilli();
+    private static final long TEN_02 = Instant.parse("2026-12-12T10:02:00Z").toEpochMilli();
+    private static final long TEN_03 = Instant.parse("2026-12-12T10:03:00Z").toEpochMilli();
+    private static final long TEN_04 = Instant.parse("2026-12-12T10:04:00Z").toEpochMilli();
 
     private final InMemoryObjectStore store = InMemoryObjectStore.named("snapshot-test");
     private final Clock clock = Clock.fixed(Instant.ofEpochMilli(NOW), ZoneOffset.UTC);
     private final Sources.HealthSource allRunning = () -> List.of(
-            new Sources.JobHealth("generator", "RUNNING", Instant.ofEpochMilli(NOW)),
-            new Sources.JobHealth("raw", "RUNNING", Instant.ofEpochMilli(NOW)),
-            new Sources.JobHealth("aggregation", "RUNNING", Instant.ofEpochMilli(NOW)));
+            new Sources.JobHealth("generator", "RUNNING", clock.instant()),
+            new Sources.JobHealth("raw", "RUNNING", clock.instant()),
+            new Sources.JobHealth("aggregation", "RUNNING", clock.instant()));
     private final Sources.CounterSource counters = () ->
             new Sources.Counters(3L, 1L, 0L, 0L, "records", Instant.ofEpochMilli(NOW));
 
@@ -43,6 +43,11 @@ class SnapshotBuilderTest {
 
     private ObjectNode build(Sources.HealthSource health) throws Exception {
         return new SnapshotBuilder(store, health, counters, clock, SnapshotBuilder.Options.defaults()).build();
+    }
+
+    private ObjectNode buildWithProbe(long minute) throws Exception {
+        Sources.CounterSource probe = () -> new Sources.Counters(1L, 1L, 0L, 0L, "ms", clock.instant(), minute / 1000);
+        return new SnapshotBuilder(store, allRunning, probe, clock, SnapshotBuilder.Options.defaults()).build();
     }
 
     private void raw(String... lines) {
@@ -65,12 +70,10 @@ class SnapshotBuilderTest {
 
     @Test
     void verifiedMinuteIsReportedSeparatelyFromTrafficAndRanking() throws Exception {
-        raw(visit(1, "SW19", M0402, 0), visit(2, "SW19", M0402, 0), visit(3, "N1", M0403, 2));
-        agg(M0402, Map.of("SW19", 2));
-        agg(M0403, Map.of("N1", 1));
-        var s = new SnapshotBuilder(store, allRunning,
-                () -> new Sources.Counters(1L, 1L, 0L, 0L, "ms", Instant.ofEpochMilli(NOW), M0402 / 1000),
-                clock, SnapshotBuilder.Options.defaults()).build();
+        raw(visit(1, "SW19", TEN_02, 0), visit(2, "SW19", TEN_02, 0), visit(3, "N1", TEN_03, 2));
+        agg(TEN_02, Map.of("SW19", 2));
+        agg(TEN_03, Map.of("N1", 1));
+        var s = buildWithProbe(TEN_02);
         assertThat(s.at("/probe/raw").asLong()).isEqualTo(2);
         assertThat(s.at("/probe/live").asLong()).isEqualTo(2);
         assertThat(s.at("/totals/published_minutes").asLong()).isEqualTo(1);
@@ -81,12 +84,10 @@ class SnapshotBuilderTest {
 
     @Test
     void stoppingTheGeneratorKeepsTheProbeOutOfLiveTraffic() throws Exception {
-        raw(visit(1, "SW19", M0402, 0), visit(2, "N1", M0403, 2));
-        agg(M0402, Map.of("SW19", 1));
-        agg(M0403, Map.of("N1", 1));
-        var previous = new SnapshotBuilder(store, allRunning,
-                () -> new Sources.Counters(1L, 1L, 0L, 0L, "ms", Instant.ofEpochMilli(NOW), M0402 / 1000),
-                clock, SnapshotBuilder.Options.defaults()).build();
+        raw(visit(1, "SW19", TEN_02, 0), visit(2, "N1", TEN_03, 2));
+        agg(TEN_02, Map.of("SW19", 1));
+        agg(TEN_03, Map.of("N1", 1));
+        var previous = buildWithProbe(TEN_02);
         SnapshotPublisher.publish(store, previous);
 
         var stopped = build(() -> List.of(new Sources.JobHealth("generator", "READY", Instant.ofEpochMilli(NOW))));
@@ -98,9 +99,9 @@ class SnapshotBuilderTest {
 
     @Test
     void liveCountStaysFinalAsTheProvisionalLabelExpires() throws Exception {
-        raw(visit(1, "EH4", M0402, 0), visit(2, "EH4", M0402, 1));
-        agg(M0402, Map.of("EH4", 1));
-        long settled = M0402 + 60_000 + 5_000 + 180_000;
+        raw(visit(1, "EH4", TEN_02, 0), visit(2, "EH4", TEN_02, 1));
+        agg(TEN_02, Map.of("EH4", 1));
+        long settled = TEN_02 + 60_000 + 5_000 + 180_000;
         for (long at : List.of(settled - 1, settled)) {
             var s = new SnapshotBuilder(store, allRunning, counters,
                     Clock.fixed(Instant.ofEpochMilli(at), ZoneOffset.UTC), SnapshotBuilder.Options.defaults()).build();
@@ -113,8 +114,8 @@ class SnapshotBuilderTest {
 
     @Test
     void postcodeRankingsKeepDistinctUnitsInTheSameDistrict() throws Exception {
-        raw(visit(1, "EH4 3YE", M0402, 1), visit(2, "EH4 3YE", M0402, 2), visit(3, "EH4 5AB", M0402, 3));
-        agg(M0402, Map.of("EH4 3YE", 2, "EH4 5AB", 1));
+        raw(visit(1, "EH4 3YE", TEN_02, 1), visit(2, "EH4 3YE", TEN_02, 2), visit(3, "EH4 5AB", TEN_02, 3));
+        agg(TEN_02, Map.of("EH4 3YE", 2, "EH4 5AB", 1));
         ObjectNode s = build(allRunning);
         assertThat(s.at("/leader/postcode").asText()).isEqualTo("EH4 3YE");
         assertThat(s.get("top_districts")).extracting(n -> n.get("postcode").asText())
@@ -124,11 +125,11 @@ class SnapshotBuilderTest {
 
     @Test
     void publishedMinutesGiveLeaderTopAndGap() throws Exception {
-        raw(visit(1, "SW19", M0402, 1), visit(2, "SW19", M0402, 2), visit(3, "EC1", M0402, 3),
-                visit(4, "SW19", M0403, 1), visit(5, "N1", M0403, 2), visit(6, "N1", M0403, 59),
-                visit(7, "E1", M0404, 4));
-        agg(M0402, Map.of("SW19", 2, "EC1", 1));
-        agg(M0403, Map.of("SW19", 1, "N1", 1)); // N1 at :59 arrived after the cutoff
+        raw(visit(1, "SW19", TEN_02, 1), visit(2, "SW19", TEN_02, 2), visit(3, "EC1", TEN_02, 3),
+                visit(4, "SW19", TEN_03, 1), visit(5, "N1", TEN_03, 2), visit(6, "N1", TEN_03, 59),
+                visit(7, "E1", TEN_04, 4));
+        agg(TEN_02, Map.of("SW19", 2, "EC1", 1));
+        agg(TEN_03, Map.of("SW19", 1, "N1", 1)); // N1 at :59 arrived after the cutoff
         ObjectNode s = build(allRunning);
 
         // 10:04 has raw visits but no object past its allowance.
@@ -143,7 +144,7 @@ class SnapshotBuilderTest {
         assertThat(s.at("/totals/raw").asLong()).isEqualTo(7);
         assertThat(s.at("/totals/live").asLong()).isEqualTo(5);
         assertThat(s.at("/totals/gap_published_minutes").asLong()).isEqualTo(1);
-        // 10:04 ends at 10:05:00, cutoff 10:05:05, allowance 30 s: still open at 10:05:40? 10:05:35 passed -> missing.
+        // The five-second grace and 30-second publication allowance expired at 10:05:35.
         JsonNode last = s.get("series").get(s.get("series").size() - 1);
         assertThat(last.get("minute").asText()).isEqualTo("2026-12-12T10:04:00Z");
         assertThat(last.get("state").asText()).isEqualTo("missing");
@@ -153,9 +154,9 @@ class SnapshotBuilderTest {
 
     @Test
     void recentlyPublishedMinuteIsProvisionalAndHealthy() throws Exception {
-        raw(visit(1, "SW19", M0403, 1));
-        agg(M0403, Map.of("SW19", 1));
-        agg(M0404, Map.of());
+        raw(visit(1, "SW19", TEN_03, 1));
+        agg(TEN_03, Map.of("SW19", 1));
+        agg(TEN_04, Map.of());
         ObjectNode s = build(allRunning);
         assertThat(s.get("status").asText()).isEqualTo("ok");
         JsonNode m = s.get("series").get(s.get("series").size() - 2);
@@ -191,7 +192,7 @@ class SnapshotBuilderTest {
 
     @Test
     void firstUnpublishedMinuteAgesFromItsEndInsteadOfTheLookbackStart() throws Exception {
-        raw(visit(1, "SW19", M0404, 1));
+        raw(visit(1, "SW19", TEN_04, 1));
         assertThat(build(allRunning).path("status").asText()).isEqualTo("degraded");
         var later = Clock.offset(clock, Duration.ofMinutes(3));
         var snapshot = new SnapshotBuilder(store, allRunning, counters, later, SnapshotBuilder.Options.defaults()).build();
@@ -201,7 +202,7 @@ class SnapshotBuilderTest {
     @Test
     void oldOutputIsStale() throws Exception {
         long m = Instant.parse("2026-12-12T09:56:00Z").toEpochMilli();
-        raw(visit(1, "SW19", m, 1), visit(2, "SW19", M0404, 1));
+        raw(visit(1, "SW19", m, 1), visit(2, "SW19", TEN_04, 1));
         agg(m, Map.of("SW19", 1));
         assertThat(build(allRunning).get("status").asText()).isEqualTo("stale");
     }
@@ -216,8 +217,8 @@ class SnapshotBuilderTest {
 
     @Test
     void snapshotCarriesNoIdentifiersOrKeys() throws Exception {
-        raw(visit(424242, "SW19", M0402, 1));
-        agg(M0402, Map.of("SW19", 1));
+        raw(visit(424242, "SW19", TEN_02, 1));
+        agg(TEN_02, Map.of("SW19", 1));
         String json = new String(SnapshotBuilder.toBytes(build(allRunning)), StandardCharsets.UTF_8);
         assertThat(json).doesNotContain("424242", "user_id", "raw/", "agg/", "arn:", "webpage", "event_id");
     }

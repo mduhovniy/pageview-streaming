@@ -1,6 +1,5 @@
 package io.pageview.agg;
 
-import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.pageview.common.OutputLayout;
 import io.pageview.common.store.ObjectStore;
@@ -58,7 +57,7 @@ public class MinutePublisher extends ProcessFunction<MinuteResult, String> {
         g.gauge("last_minute_rows", (Gauge<Long>) () -> lastRows);
         byPostcode = new HashMap<>();
         // Start each series at zero so the first visits contribute to the dashboard range.
-        for (String postcode : PostcodeCatalogue.standard().postcodes()) {
+        for (String postcode : PostcodeCatalogue.postcodes()) {
             byPostcode.put(postcode, g.addGroup("postcode", postcode).counter("pageviews"));
         }
         byPostcode.put(OTHER, g.addGroup("postcode", OTHER).counter("pageviews"));
@@ -67,47 +66,39 @@ public class MinutePublisher extends ProcessFunction<MinuteResult, String> {
     private static final String OTHER = "other";
 
     static String postcodeLabel(String postcode) {
-        return PostcodeCatalogue.standard().postcodes().contains(postcode) ? postcode : OTHER;
+        return PostcodeCatalogue.postcodes().contains(postcode) ? postcode : OTHER;
     }
 
-    private void countByPostcode(MinuteResult r) {
-        for (int i = 0; i < r.postcodes.length; i++) {
-            String label = postcodeLabel(r.postcodes[i]);
-            byPostcode.get(label).inc(r.counts[i]);
-        }
-    }
-
-    /** Canonical bytes: one JSON row per postcode, ascending by postcode, LF-terminated. */
-    public static byte[] render(MinuteResult r) {
-        String windowStart = OutputLayout.isoSeconds(r.minuteStart);
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        try {
-            for (int i = 0; i < r.postcodes.length; i++) {
-                try (JsonGenerator g = MAPPER.createGenerator(bos)) {
-                    g.configure(JsonGenerator.Feature.AUTO_CLOSE_TARGET, false);
-                    g.writeStartObject();
-                    g.writeStringField("postcode", r.postcodes[i]);
-                    g.writeStringField("window_start", windowStart);
-                    g.writeNumberField("pageviews", r.counts[i]);
-                    g.writeEndObject();
-                }
-                bos.write('\n');
+    /** One JSON object per line, including a final newline. */
+    static byte[] render(MinuteResult minute) {
+        String windowStart = OutputLayout.isoSeconds(minute.minuteStart());
+        var bytes = new ByteArrayOutputStream();
+        try (var json = MAPPER.createGenerator(bytes)) {
+            json.setRootValueSeparator(null);
+            for (var entry : minute.counts().entrySet()) {
+                json.writeStartObject();
+                json.writeStringField("postcode", entry.getKey());
+                json.writeStringField("window_start", windowStart);
+                json.writeNumberField("pageviews", entry.getValue());
+                json.writeEndObject();
+                json.writeRaw('\n');
             }
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
-        return bos.toByteArray();
+        return bytes.toByteArray();
     }
 
     @Override
-    public void processElement(MinuteResult r, Context ctx, Collector<String> out) {
-        String key = OutputLayout.aggMinuteKey(r.minuteStart);
-        Publishers.CreateOutcome outcome = Publishers.createOnce(store, key, render(r), r.postcodes.length);
+    public void processElement(MinuteResult minute, Context ctx, Collector<String> out) {
+        String key = OutputLayout.aggMinuteKey(minute.minuteStart());
+        int rowCount = minute.counts().size();
+        var outcome = Publishers.createOnce(store, key, render(minute), rowCount);
         switch (outcome) {
             case CREATED -> {
                 published.inc();
-                rows.inc(r.postcodes.length);
-                countByPostcode(r);
+                rows.inc(rowCount);
+                minute.counts().forEach((postcode, count) -> byPostcode.get(postcodeLabel(postcode)).inc(count));
             }
             case IDENTICAL_EXISTS -> identicalReplays.inc();
             case CONFLICT -> {
@@ -116,10 +107,10 @@ public class MinutePublisher extends ProcessFunction<MinuteResult, String> {
                 return;
             }
         }
-        lastMinute = r.minuteStart;
-        lastRows = r.postcodes.length;
-        lastDelayMillis = Math.max(0, System.currentTimeMillis() - r.cutoff);
-        LOG.info("minute {} {} rows={} total={} publish_delay_ms={}", key, outcome, r.postcodes.length, r.total(),
+        lastMinute = minute.minuteStart();
+        lastRows = rowCount;
+        lastDelayMillis = Math.max(0, System.currentTimeMillis() - minute.cutoff());
+        LOG.info("minute {} {} rows={} total={} publish_delay_ms={}", key, outcome, rowCount, minute.total(),
                 lastDelayMillis);
         out.collect(key);
     }

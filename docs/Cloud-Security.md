@@ -2,25 +2,29 @@
 
 ## GitHub access
 
-[CI](../.github/workflows/ci.yml) has read-only repository access. Pull requests and pushes to `main` run no AWS deployment steps.
+[CI](../.github/workflows/ci.yml) tests pull requests and pushes to `main` on GitHub-hosted runners. It has read-only repository access. It cannot request an AWS identity token. Both workflows fetch the expected revision using a temporary masked Git header.
 
-Only the repository owner can run [AWS EU-1 Deployment](../.github/workflows/aws.yml) on `main`. Both workflows use a temporary masked Git header and verify the fetched commit. The deployment rejects stale revisions and uses [GitHub OIDC](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws) to assume `pageview-deploy-eu1`. A laptop sign-in, browser session or network change has no effect on the runner's credentials. Keep root credentials, access keys, Terraform plans and state out of GitHub.
+Only the repository owner can start [AWS EU-1 Deployment](../.github/workflows/aws.yml) on `main`. A manual run checks the repository ID, actor, initiating user and current commit. It uses [GitHub OIDC](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws) for a short-lived session. The deployment works independently of any laptop sign-in. Workflow inputs reach the shell through environment variables. Terraform validates their ranges before starting a deployment.
+
+Protect `main` with a pull request, a passing **Build and test with Docker** check and blocks on branch deletion and force pushes. Review all changes to the workflows, build inputs and Terraform before merging. Require approval for outside contributors' workflows and restrict third-party actions to reviewed versions pinned by full commit SHA.
 
 ## Account prerequisites
 
-These controls survive workload deletion. Review them before the first dispatch and after a repository transfer or workflow rename.
+These controls survive workload deletion. Review them after a transfer, repository rename or workflow change.
 
-1. Protect the GitHub environment `aws-eu-1` with a branch rule allowing only `main`. Review changes to the workflow, build inputs and Terraform before merging.
-2. Restrict the AWS role's [OIDC trust conditions](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) to `aud=sts.amazonaws.com`, `ref=refs/heads/main`, `environment=aws-eu-1`, `workflow=AWS EU-1 Deployment`, repository ID `1494074536` and owner and actor ID `12655866`. Match the immutable subject `repo:mduhovniy@12655866/pageview-streaming@1494074536:environment:aws-eu-1` exactly.
-3. Limit the role to [the EU-1 stack](../infra/aws), the project-tagged HTTP API and the state permissions below. It can pass six bounded workload roles to their intended services. Keep changes to the trust policy, permissions boundary and notification recipient under account-owner control.
-4. Set the following GitHub **environment variables**. Confirm the SNS subscription separately from the budget email.
+1. Set the repository Actions variables `DEPLOY_REPOSITORY_ID` and `DEPLOY_ACTOR_ID` to the numeric repository and owner IDs. The deployment job checks these values before it enters the `aws-eu-1` environment. Restrict that environment to the `main` branch and allow no tags.
+2. Enable immutable [OIDC subjects](https://docs.github.com/en/actions/reference/security/oidc). Match the exact subject prefix reported by GitHub followed by `:environment:aws-eu-1`. In the AWS role's [trust policy](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html), require `aud=sts.amazonaws.com`, `ref=refs/heads/main`, `environment=aws-eu-1`, `workflow=AWS EU-1 Deployment` and the numeric repository, owner and actor IDs. Keep each permitted subject paired with its repository ID in the same statement.
+3. Limit `pageview-deploy-eu1` to [the EU-1 stack](../infra/aws), its tagged HTTP API and the state permissions below. Allow it to pass only the six bounded workload roles to their intended services. Keep trust policy changes, the permissions boundary and the notification recipient under account-owner control.
+4. Store the four identifiers below as **environment secrets** under `aws-eu-1` so GitHub masks them in logs. Keep long-lived AWS credentials, Terraform plans and state out of GitHub. Confirm the SNS subscription separately from the budget email.
 
-| Variable | Value |
+| Environment secret | Purpose |
 | --- | --- |
-| `PAGEVIEW_AWS_ACCOUNT_ID` | Expected 12-digit account ID, checked by the credentials action, S3 backend and provider |
-| `TF_STATE_BUCKET` | Private, encrypted and versioned S3 bucket in EU-1 |
-| `ALARM_TOPIC_ARN` | Existing SNS topic accepting this account's `pv-eu1-` CloudWatch alarms |
-| `WORKLOAD_BOUNDARY_ARN` | IAM permissions boundary for the three Flink roles, two Lambda roles and Scheduler role |
+| `PAGEVIEW_AWS_ACCOUNT_ID` | Deployment account checked by the credentials action, S3 backend and Terraform provider |
+| `TF_STATE_BUCKET` | Private, encrypted, versioned S3 state bucket in EU-1 |
+| `ALARM_TOPIC_ARN` | Existing SNS topic for the stack's CloudWatch alarms |
+| `WORKLOAD_BOUNDARY_ARN` | Permissions boundary for three Flink roles, two Lambda roles and the scheduler role |
+
+The workflow prints Terraform resource types and counts. It keeps raw diagnostics, state contents and dashboard links out of public logs. For a failure, check the affected service, the workload state and CloudTrail in the AWS console. Keep any detailed Terraform output in a private workspace.
 
 ## State and data
 
@@ -37,4 +41,4 @@ Keep versioning off on the workload bucket so [S3 permanently removes superseded
 
 API Gateway exposes only `GET /` and `GET /snapshot`, throttled to five requests per second with a burst of ten. Anyone with the URL can see aggregate synthetic data and job health. The serving function reads `monitor/latest.json`. The separate monitoring function reads the output files and publishes the snapshot. Neither endpoint accepts SQL or returns individual visits. Keep administration and Flink dashboards behind AWS sign-in.
 
-Throttling reduces traffic but cannot cap spending. Check [costs and cleanup](AWS-Deployment.md#spending) before publishing the URL. Destroy the workload to remove the endpoint.
+Throttling reduces traffic but cannot cap spending. Check [costs and cleanup](Deployment-AWS.md#spending) before publishing the URL. Destroy the workload to remove the endpoint.

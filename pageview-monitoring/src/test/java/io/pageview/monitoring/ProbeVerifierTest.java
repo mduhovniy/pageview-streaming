@@ -2,7 +2,6 @@ package io.pageview.monitoring;
 
 import io.pageview.common.OutputLayout;
 import io.pageview.common.store.InMemoryObjectStore;
-import io.pageview.common.traffic.PostcodeCatalogue;
 import io.pageview.common.traffic.SyntheticTraffic;
 import io.pageview.common.traffic.TrafficConfig;
 import org.junit.jupiter.api.Test;
@@ -18,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ProbeVerifierTest {
     private static final long MINUTE = Instant.parse("2026-12-31T23:59:00Z").toEpochMilli();
     private static final TrafficConfig CONFIG = new TrafficConfig(1, 0, 2, 0, 73);
-    private final SyntheticTraffic traffic = new SyntheticTraffic(CONFIG, PostcodeCatalogue.standard());
+    private final SyntheticTraffic traffic = new SyntheticTraffic(CONFIG);
     private final InMemoryObjectStore store = new InMemoryObjectStore();
     private final ProbeVerifier verifier = new ProbeVerifier(store, CONFIG);
 

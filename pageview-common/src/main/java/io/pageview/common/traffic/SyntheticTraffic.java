@@ -1,6 +1,10 @@
 package io.pageview.common.traffic;
 
-import java.nio.charset.StandardCharsets;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.pageview.common.Pageview;
+
+import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.SplittableRandom;
 import java.util.UUID;
@@ -12,7 +16,8 @@ import java.util.UUID;
  */
 public final class SyntheticTraffic {
 
-    public static final List<String> PAGES = List.of(
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final List<String> PAGES = List.of(
             "www.website.com/index.html",
             "www.website.com/pricing.html",
             "www.website.com/docs/getting-started.html",
@@ -25,21 +30,23 @@ public final class SyntheticTraffic {
 
         /** Compact single-line JSON with exactly the four contract fields, in contract order. */
         public byte[] value(long timestampSeconds) {
-            return json(userId, postcode, webpage, timestampSeconds).getBytes(StandardCharsets.UTF_8);
+            try {
+                return JSON.writeValueAsBytes(new Pageview(userId, postcode, webpage, timestampSeconds));
+            } catch (JsonProcessingException e) {
+                throw new UncheckedIOException(e);
+            }
         }
     }
 
     private final TrafficConfig config;
-    private final PostcodeCatalogue catalogue;
 
-    public SyntheticTraffic(TrafficConfig config, PostcodeCatalogue catalogue) {
+    public SyntheticTraffic(TrafficConfig config) {
         this.config = config;
-        this.catalogue = catalogue;
     }
 
     public Planned plan(long salt, long index) {
         SplittableRandom r = new SplittableRandom(mix(config.seed(), index));
-        String postcode = catalogue.skewedPostcode(r.nextDouble());
+        String postcode = PostcodeCatalogue.skewedPostcode(r.nextDouble());
         String page = PAGES.get(r.nextInt(PAGES.size()));
         long userId = 1 + r.nextInt(50_000);
         // Independent draws for the two anomalies.
@@ -54,7 +61,7 @@ public final class SyntheticTraffic {
     }
 
     /** A version-4 shaped UUID derived from the run salt and the index. */
-    public static UUID eventId(long salt, long index) {
+    private static UUID eventId(long salt, long index) {
         long msb = mix(salt, index);
         long lsb = mix(salt ^ 0x5DEECE66DL, ~index);
         msb = (msb & ~0xF000L) | 0x4000L;
@@ -63,36 +70,10 @@ public final class SyntheticTraffic {
     }
 
     /** SplitMix64 finaliser over two inputs. */
-    static long mix(long a, long b) {
+    private static long mix(long a, long b) {
         long z = a * 0x9E3779B97F4A7C15L + b;
         z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
         z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
         return z ^ (z >>> 31);
-    }
-
-    public static String json(long userId, String postcode, String webpage, long timestampSeconds) {
-        return "{\"user_id\":" + userId
-                + ",\"postcode\":\"" + escape(postcode)
-                + "\",\"webpage\":\"" + escape(webpage)
-                + "\",\"timestamp\":" + timestampSeconds + "}";
-    }
-
-    public static String escape(String s) {
-        StringBuilder b = new StringBuilder(s.length() + 8);
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> b.append("\\\"");
-                case '\\' -> b.append("\\\\");
-                default -> {
-                    if (c < 0x20) {
-                        b.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        b.append(c);
-                    }
-                }
-            }
-        }
-        return b.toString();
     }
 }

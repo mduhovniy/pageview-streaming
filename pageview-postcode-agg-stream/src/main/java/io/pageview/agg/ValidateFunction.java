@@ -43,22 +43,22 @@ public class ValidateFunction extends ProcessFunction<PageviewEnvelope, VisitEve
     }
 
     @Override
-    public void processElement(PageviewEnvelope e, Context ctx, Collector<VisitEvent> out) {
-        PageviewParser.Result r = PageviewParser.parse(e.value);
-        if (!r.valid()) {
-            (r.rejection() == PageviewParser.Rejection.MALFORMED_JSON ? invalidJson : invalidFields).inc();
+    public void processElement(PageviewEnvelope event, Context ctx, Collector<VisitEvent> out) {
+        PageviewParser.Result parsed = PageviewParser.parse(event.value());
+        if (!parsed.valid()) {
+            (parsed.rejection() == PageviewParser.Rejection.MALFORMED_JSON ? invalidJson : invalidFields).inc();
             invalidTotal.inc();
-            LOG.info("rejected position={} reason={}", e.position(), r.rejection().metricSuffix);
+            LOG.info("rejected position={} reason={}", event.position(), parsed.rejection().metricSuffix);
             return;
         }
-        Pageview p = r.pageview();
-        if (p.timestampMillis() > e.arrivalMillis + futureSkewMillis) {
+        Pageview visit = parsed.pageview();
+        if (visit.timestampMillis() > event.arrivalMillis() + futureSkewMillis) {
             futureTimestamp.inc();
             invalidTotal.inc();
-            LOG.info("rejected position={} reason=future_timestamp skew_ms={}", e.position(),
-                    p.timestampMillis() - e.arrivalMillis);
+            LOG.info("rejected position={} reason=future_timestamp skew_ms={}", event.position(),
+                    visit.timestampMillis() - event.arrivalMillis());
             return;
         }
-        out.collect(new VisitEvent(p.postcode(), p.timestampMillis(), e.arrivalMillis, e.position().toString()));
+        out.collect(new VisitEvent(visit.postcode(), visit.timestampMillis(), event.arrivalMillis()));
     }
 }

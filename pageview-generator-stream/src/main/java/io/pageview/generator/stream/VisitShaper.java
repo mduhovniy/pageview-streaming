@@ -1,6 +1,6 @@
 package io.pageview.generator.stream;
 
-import io.pageview.common.traffic.PostcodeCatalogue;
+import io.pageview.common.OutputLayout;
 import io.pageview.common.traffic.SyntheticTraffic;
 import io.pageview.common.traffic.TrafficConfig;
 import org.apache.flink.api.common.functions.OpenContext;
@@ -25,50 +25,22 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Turns the rate-limited sequence numbers into visits, delayed visits, duplicates and progress records.
- *
- * <ul>
- *   <li>Each index becomes a visit at its checkpointed time. Its id, postcode, page, user and anomaly flags
- *       depend only on the seed, the run salt (kept in state) and the index.</li>
- *   <li>A late visit is held in checkpointed state and released by a processing-time timer at its visit time plus
- *       {@code LATE_DELAY_MINUTES}, with its original timestamp. The source is never blocked.</li>
- *   <li>A duplicate is released together with its original: same id, same bytes, same timestamp.</li>
- *   <li>A progress record goes out whenever no business record left in the last second.</li>
- * </ul>
- *
- * <p>Single key, parallelism one. Delivery is at least once; both consumers deduplicate by event id.
+ * Schedule visits before delivery so replay uses the same timestamps. Delayed visits and their
+ * duplicates wait together in Flink state. Heartbeats keep the readers' clocks moving meanwhile.
  */
 public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRecord>
         implements CheckpointListener, CheckpointedFunction {
-    private final long leadMillis;
-    private transient VisitSchedule schedule;
-    private transient volatile long lastCompleted;
 
-    @Override
-    public void notifyCheckpointComplete(long checkpointId) {
-        lastCompleted = Math.max(lastCompleted, checkpointId);
-        schedule.complete(checkpointId);
-    }
-
-    @Override
-    public void notifyCheckpointAborted(long checkpointId) {
-        schedule.abort(checkpointId);
-    }
-
-    @Override
-    public void initializeState(FunctionInitializationContext context) throws Exception {
-        schedule = new VisitSchedule(context);
-    }
-
-    @Override
-    public void snapshotState(FunctionSnapshotContext context) throws Exception {
-        schedule.snapshot(context.getCheckpointId());
-    }
-
-    static final long HEARTBEAT_MS = 1000L;
+    private static final long HEARTBEAT_MS = 1000L;
+    private static final long PROBE_MARGIN_MS = 20_000L;
+    private static final long LATE_PROBE_MS = 2_000L;
 
     private final TrafficConfig config;
     private final int probeGrace;
+    private final long leadMillis;
+
+    private transient VisitSchedule schedule;
+    private transient volatile long lastCompleted;
     private transient ValueState<Long> probeDeadline;
     private transient ValueState<Long> probeStart;
     private transient volatile long probeMinuteSeconds;
@@ -98,8 +70,29 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
     }
 
     @Override
+    public void notifyCheckpointComplete(long checkpointId) {
+        lastCompleted = Math.max(lastCompleted, checkpointId);
+        schedule.complete(checkpointId);
+    }
+
+    @Override
+    public void notifyCheckpointAborted(long checkpointId) {
+        schedule.abort(checkpointId);
+    }
+
+    @Override
+    public void initializeState(FunctionInitializationContext context) throws Exception {
+        schedule = new VisitSchedule(context);
+    }
+
+    @Override
+    public void snapshotState(FunctionSnapshotContext context) throws Exception {
+        schedule.snapshot(context.getCheckpointId());
+    }
+
+    @Override
     public void open(OpenContext openContext) {
-        traffic = new SyntheticTraffic(config, PostcodeCatalogue.standard());
+        traffic = new SyntheticTraffic(config);
         var rc = getRuntimeContext();
         probeDeadline = rc.getState(new ValueStateDescriptor<>("probe-deadline", Types.LONG));
         probeStart = rc.getState(new ValueStateDescriptor<>("probe-start", Types.LONG));
@@ -145,103 +138,93 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
     }
 
     private void shape(long index, long planned, TimerService timers, Collector<OutgoingRecord> out) throws Exception {
-        long now = timers.currentProcessingTime();
         if (probeGrace >= 0 && preparingProbe(planned, out)) {
             return;
         }
-        SyntheticTraffic.Planned p = traffic.plan(salt.value(), index);
-        long ts = Math.floorDiv(planned, 1000L);
-        OutgoingRecord visit = OutgoingRecord.visit(p.eventId().toString(), p.userId(), ts, p.value(ts));
+        var plan = traffic.plan(salt.value(), index);
+        var visit = toRecord(plan, planned);
+        var deliveries = plan.duplicate() ? List.of(visit, visit.copy()) : List.of(visit);
         visits.inc();
-        if (p.duplicate()) {
+        if (plan.duplicate()) {
             duplicates.inc();
         }
-        if (p.late()) {
-            long releaseAt = ts * 1000L + config.lateDelayMinutes() * 60_000L;
-            List<OutgoingRecord> batch = pending.get(releaseAt);
-            if (batch == null) {
-                batch = new ArrayList<>();
-                timers.registerProcessingTimeTimer(releaseAt);
-            }
-            batch.add(visit);
-            if (p.duplicate()) {
-                batch.add(visit.copy());
-            }
-            pending.put(releaseAt, batch);
-            addPending(p.duplicate() ? 2 : 1);
-            delaysScheduled.inc();
-            return;
-        }
-        emit(visit, out, now);
-        if (p.duplicate()) {
-            emit(visit.copy(), out, now);
+        if (plan.late()) {
+            long releaseAt = visit.timestampSeconds * 1000L + config.lateDelayMinutes() * OutputLayout.MINUTE_MS;
+            delay(deliveries, releaseAt, timers);
+        } else {
+            emitAll(deliveries, out, timers.currentProcessingTime());
         }
     }
 
-    /**
-     * Reserve the first event minute for the local and AWS acceptance checks. Choose the minute whose cutoff
-     * is approaching, even with an hour of grace. A short margin keeps normal sink batching away
-     * from the deadline. Heartbeats continue while the job waits for the cutoff.
-     */
+    private static OutgoingRecord toRecord(SyntheticTraffic.Planned visit, long eventMillis) {
+        long seconds = Math.floorDiv(eventMillis, 1000L);
+        return OutgoingRecord.visit(visit.eventId().toString(), visit.userId(), seconds, visit.value(seconds));
+    }
+
+    private void delay(List<OutgoingRecord> deliveries, long releaseAt, TimerService timers) throws Exception {
+        var batch = pending.get(releaseAt);
+        if (batch == null) {
+            batch = new ArrayList<>();
+            timers.registerProcessingTimeTimer(releaseAt);
+        }
+        batch.addAll(deliveries);
+        pending.put(releaseAt, batch);
+        addPending(deliveries.size());
+        delaysScheduled.inc();
+    }
+
+    /** Hold ordinary traffic until four timely visits, one retry and one late visit have been sent. */
     private boolean preparingProbe(long now, Collector<OutgoingRecord> out) throws Exception {
+        long grace = probeGrace * 1000L;
         Long deadline = probeDeadline.value();
         if (deadline == null) {
-            long grace = probeGrace * 1000L;
-            long start = Math.floorDiv(now - grace, 60_000L) * 60_000L;
-            deadline = start + 60_000L + grace;
-            if (deadline - now < 20_000L) {
-                return true;
+            long start = OutputLayout.minuteStart(now - grace);
+            long cutoff = start + OutputLayout.MINUTE_MS + grace;
+            if (cutoff - now < PROBE_MARGIN_MS) {
+                return true; // Too close to the cutoff. Wait for the next minute.
             }
             for (int i = 1; i <= 4; i++) {
-                OutgoingRecord record = probeVisit(start, i);
-                emit(record, out, now);
+                var visit = toRecord(traffic.probeVisit(start, i), start);
+                emit(visit, out, now);
                 if (i == 1) {
-                    emit(record.copy(), out, now);
+                    emit(visit.copy(), out, now);
                 }
             }
             probeStart.update(start);
-            probeDeadline.update(deadline);
+            probeDeadline.update(cutoff);
             probeMinuteSeconds = start / 1000L;
             return true;
         }
+
+        // Restore the original minute even if the configured grace period changed.
         if (probeMinuteSeconds == 0) {
             probeMinuteSeconds = probeStart.value() / 1000L;
         }
-        if (deadline < 0L) {
-            return false;
+        if (deadline < 0) {
+            return false; // A negative checkpointed deadline marks a completed probe.
         }
         long start = probeMinuteSeconds * 1000L;
-        long cutoff = start + 60_000L + probeGrace * 1000L;
-        if (now < cutoff + 2_000L) {
+        long cutoff = start + OutputLayout.MINUTE_MS + grace;
+        if (now < cutoff + LATE_PROBE_MS) {
             return true;
         }
-        emit(probeVisit(start, 5), out, now);
+        emit(toRecord(traffic.probeVisit(start, 5), start), out, now);
         probeDeadline.update(-cutoff);
         return false;
-    }
-
-    private OutgoingRecord probeVisit(long start, int ordinal) {
-        SyntheticTraffic.Planned p = traffic.probeVisit(start, ordinal);
-        long ts = Math.floorDiv(start, 1000L);
-        return OutgoingRecord.visit(p.eventId().toString(), p.userId(), ts, p.value(ts));
     }
 
     @Override
     public void onTimer(long timestamp, OnTimerContext ctx, Collector<OutgoingRecord> out) throws Exception {
         long now = ctx.timerService().currentProcessingTime();
         // A late checkpoint can miss a timer. Heartbeats also drain newly committed visits.
-        var ready = schedule.poll(now);
-        while (ready != null) {
+        for (var ready = schedule.poll(now); ready != null; ready = schedule.poll(now)) {
             shape(ready.f0, ready.f1, ctx.timerService(), out);
-            ready = schedule.poll(now);
         }
         List<OutgoingRecord> due = pending.get(timestamp);
         if (due != null) {
             pending.remove(timestamp);
             addPending(-due.size());
-            for (OutgoingRecord r : due) {
-                emit(r, out, now);
-            }
+            emitAll(due, out, now);
             delayedReleased.inc(due.size());
         }
         Long beat = nextHeartbeat.value();
@@ -264,6 +247,12 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
             ctx.timerService().registerProcessingTimeTimer(first);
         } else if (pendingMirror == 0 && pendingCount.value() != null) {
             pendingMirror = pendingCount.value();
+        }
+    }
+
+    private void emitAll(List<OutgoingRecord> records, Collector<OutgoingRecord> out, long now) {
+        for (var record : records) {
+            emit(record, out, now);
         }
     }
 

@@ -8,30 +8,15 @@ import io.pageview.common.store.ObjectStore;
 import io.pageview.monitoring.DuckChecks;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
-/**
- * Builds the sanitized dashboard snapshot shared by the laptop watcher and the AWS monitor function.
- *
- * <p>It reads the aggregate minute objects of the last {@code lookback} minutes and every raw arrival hour that can
- * hold their visits, then runs the documented DuckDB recount. The result has only synthetic aggregates: no payloads,
- * user or event ids, URLs, object keys, account details or console links. Every number that could not be read is
- * {@code null} and shown as unknown, never as zero.
- *
- * <p>Minute states: {@code published} (object exists), {@code open} (cutoff not yet passed plus allowance),
- * {@code missing} (raw has visits for it but no object appeared in time) and {@code empty} (no visits at all). A
- * published minute is {@code provisional} while delayed visits may still change its raw recount.
- */
+/** Build the public dashboard from aggregate counts and job health. Unknown measurements stay null. */
 public final class SnapshotBuilder {
 
     public static final int SCHEMA = 1;
@@ -69,193 +54,166 @@ public final class SnapshotBuilder {
         this.options = options;
     }
 
+    public int lookbackMinutes() {
+        return options.lookbackMinutes();
+    }
+
     public ObjectNode build() throws Exception {
         long now = clock.millis();
-        ObjectNode root = MAPPER.createObjectNode();
-        root.put("schema", SCHEMA);
-        root.put("generated_at", OutputLayout.isoSeconds(now));
-        root.put("lookback_minutes", options.lookbackMinutes());
-
-        List<Sources.JobHealth> jobs = safeJobs();
-        ArrayNode jobArray = root.putArray("jobs");
-        for (String name : Sources.JOBS) {
-            ObjectNode j = jobArray.addObject().put("job", name);
-            Optional<Sources.JobHealth> h = jobs.stream().filter(x -> x.job().equals(name)).findFirst();
-            j.put("state", h.map(Sources.JobHealth::state).orElse("UNKNOWN"));
-            putTime(j, "sampled_at", h.map(x -> x.sampledAt().toEpochMilli()).orElse(null));
+        List<DuckChecks.Minute> minutes;
+        try (var duck = new DuckChecks()) {
+            minutes = duck.read(store, now, lookbackMinutes());
+        } catch (Exception unavailable) {
+            ObjectNode root = header(now, safeJobs(), safeCounters());
+            root.put("status", "unknown").put("reason", "storage unavailable");
+            root.putNull("latest_minute").putNull("totals");
+            root.putArray("series");
+            root.putArray("top_districts");
+            return root;
         }
+        return build(now, minutes);
+    }
 
-        Sources.Counters c = safeCounters();
-        ObjectNode cn = root.putObject("counters");
-        putLong(cn, "duplicates", c.duplicates());
-        putLong(cn, "late", c.late());
-        putLong(cn, "invalid", c.invalid());
-        putLong(cn, "lag", c.lag());
-        cn.put("lag_unit", c.lagUnit());
-        putTime(cn, "sampled_at", c.sampledAt() == null ? null : c.sampledAt().toEpochMilli());
-
-        long current = OutputLayout.minuteStart(now);
-        long from = current - options.lookbackMinutes() * OutputLayout.MINUTE_MS;
-        Path tmp = Files.createTempDirectory("snapshot");
-        try {
-            Inputs in;
-            try {
-                in = load(from, now, tmp);
-            } catch (Exception e) {
-                // An unavailable input must never be shown as zero visits.
-                root.put("status", "unknown");
-                root.put("reason", "storage unavailable");
-                root.putNull("latest_minute");
-                root.putArray("series");
-                root.putArray("top_districts");
-                root.putNull("totals");
-                return root;
+    /** Locally the watcher shares one recount between the Prometheus gauges and this dashboard. */
+    public ObjectNode build(long now, List<DuckChecks.Minute> minutes) throws Exception {
+        var jobs = safeJobs();
+        var counters = safeCounters();
+        var root = header(now, jobs, counters);
+        long probe = probeMinute(counters.probeMinuteSeconds());
+        long from = OutputLayout.minuteStart(now) - lookbackMinutes() * OutputLayout.MINUTE_MS;
+        var traffic = minutes.stream().filter(m -> m.start() >= from && m.start() != probe).toList();
+        for (var minute : minutes) {
+            if (minute.start() == probe && probe >= from) {
+                var check = root.putObject("probe");
+                check.put("minute", OutputLayout.isoSeconds(probe)).put("raw", minute.rawViews());
+                check.put("live", minute.published() ? minute.liveViews() : null);
             }
-            fill(root, in, from, current, now, jobs, c.probeMinuteSeconds());
-        } finally {
-            DuckChecks.deleteDownloads(tmp);
         }
+        addTraffic(root, traffic, jobs, now);
         return root;
     }
 
-    private record Inputs(Map<Long, Path> aggByMinute, List<Path> raw) {
+    private ObjectNode header(long now, List<Sources.JobHealth> jobs, Sources.Counters counters) {
+        ObjectNode root = MAPPER.createObjectNode();
+        root.put("schema", SCHEMA).put("generated_at", OutputLayout.isoSeconds(now));
+        root.put("lookback_minutes", lookbackMinutes());
+        ArrayNode jobArray = root.putArray("jobs");
+        for (String name : Sources.JOBS) {
+            var job = jobs.stream().filter(j -> j.job().equals(name)).findFirst();
+            jobArray.addObject().put("job", name)
+                    .put("state", job.map(Sources.JobHealth::state).orElse("UNKNOWN"))
+                    .put("sampled_at", job.map(Sources.JobHealth::sampledAt).map(SnapshotBuilder::iso).orElse(null));
+        }
+        root.putObject("counters")
+                .put("duplicates", counters.duplicates()).put("late", counters.late()).put("invalid", counters.invalid())
+                .put("lag", counters.lag()).put("lag_unit", counters.lagUnit()).put("sampled_at", iso(counters.sampledAt()));
+        return root;
     }
 
-    private Inputs load(long from, long now, Path tmp) throws IOException {
-        Map<Long, Path> agg = new LinkedHashMap<>();
-        for (long m = from; m < OutputLayout.minuteStart(now); m += OutputLayout.MINUTE_MS) {
-            String key = OutputLayout.aggMinuteKey(m);
-            Optional<ObjectStore.StoredObject> o = store.get(key);
-            if (o.isPresent()) {
-                agg.put(m, DuckChecks.download(o.get().body(), tmp, key));
-            }
+    private long probeMinute(Long seconds) throws Exception {
+        if (seconds != null && seconds > 0) {
+            return seconds * 1000;
         }
-        List<Path> raw = new ArrayList<>();
-        for (long h = OutputLayout.hourStart(from); h <= OutputLayout.hourStart(now); h += OutputLayout.HOUR_MS) {
-            String key = OutputLayout.rawHourKey(h);
-            Optional<ObjectStore.StoredObject> o = store.get(key);
-            if (o.isPresent()) {
-                raw.add(DuckChecks.download(o.get().body(), tmp, key));
-            }
-        }
-        return new Inputs(agg, raw);
+        // The gauge disappears if the generator stops. Keep excluding its startup traffic.
+        return SnapshotPublisher.read(store).map(s -> s.at("/probe/minute").asText(null))
+                .map(s -> Instant.parse(s).toEpochMilli()).orElse(-1L);
     }
 
-    private void fill(ObjectNode root, Inputs in, long from, long current, long now, List<Sources.JobHealth> jobs, Long probeSeconds)
-            throws Exception {
-        Map<Long, DuckChecks.MinuteTotals> totals = new HashMap<>();
-        // The gauge disappears when a generator is stopped. The last published minute still identifies the probe.
-        long probe = probeSeconds != null && probeSeconds > 0 ? probeSeconds * 1000L :
-                SnapshotPublisher.read(store).map(s -> s.at("/probe/minute").asText(null))
-                        .map(s -> Instant.parse(s).toEpochMilli()).orElse(-1L);
-        Map<Long, Path> liveOnly = new LinkedHashMap<>(in.aggByMinute());
-        liveOnly.remove(probe);
-        List<DuckChecks.Row> top;
-        try (DuckChecks duck = new DuckChecks()) {
-            for (DuckChecks.MinuteTotals t : duck.minuteTotals(in.raw(), in.aggByMinute().values(), from / 1000, current / 1000)) {
-                totals.put(t.minuteStartSeconds() * 1000, t);
-            }
-            top = duck.topPostcodes(liveOnly.values(), options.topDistricts());
-        }
-
+    private void addTraffic(ObjectNode root, List<DuckChecks.Minute> minutes, List<Sources.JobHealth> jobs, long now) {
         ArrayNode series = root.putArray("series");
-        long rawSum = 0;
-        long liveSum = 0;
-        long rawOfPublished = 0;
-        Long latestPublished = null;
-        Long firstRawMinute = null;
+        Map<String, Long> rankings = new HashMap<>();
+        long rawTotal = 0;
+        long liveTotal = 0;
+        long gap = 0;
+        int published = 0;
         int missing = 0;
-        boolean anyProvisional = false;
-        for (long m = from; m < current; m += OutputLayout.MINUTE_MS) {
-            DuckChecks.MinuteTotals t = totals.get(m);
-            long raw = t == null ? 0 : t.rawViews();
-            boolean published = in.aggByMinute().containsKey(m);
-            if (m == probe) {
-                ObjectNode check = root.putObject("probe").put("minute", OutputLayout.isoSeconds(m)).put("raw", raw);
-                putLong(check, "live", published && t != null ? t.liveViews() : null);
+        boolean provisional = false;
+        DuckChecks.Minute latest = null;
+        DuckChecks.Minute firstRaw = null;
+
+        for (var minute : minutes) {
+            long raw = minute.rawViews();
+            rawTotal += raw;
+            if (raw > 0 && firstRaw == null) {
+                firstRaw = minute;
+            }
+            long cutoff = minute.start() + OutputLayout.MINUTE_MS + options.grace().toMillis();
+            var point = series.addObject().put("minute", OutputLayout.isoSeconds(minute.start())).put("raw", raw);
+            if (!minute.published()) {
+                if (now < cutoff + options.publishAllowance().toMillis()) {
+                    point.put("state", "open");
+                } else if (raw > 0) {
+                    point.put("state", "missing");
+                    missing++;
+                } else {
+                    point.put("state", "empty");
+                }
+                point.putNull("live").putNull("gap").put("provisional", false);
                 continue;
             }
-            long cutoff = m + OutputLayout.MINUTE_MS + options.grace().toMillis();
-            ObjectNode p = series.addObject();
-            p.put("minute", OutputLayout.isoSeconds(m));
-            p.put("raw", raw);
-            if (firstRawMinute == null && raw > 0) {
-                firstRawMinute = m;
-            }
-            rawSum += raw;
-            if (published) {
-                long live = t == null || t.liveViews() == null ? 0 : t.liveViews();
-                boolean provisional = now < cutoff + options.settle().toMillis();
-                anyProvisional |= provisional;
-                p.put("state", "published");
-                p.put("live", live);
-                p.put("gap", raw - live);
-                p.put("provisional", provisional);
-                liveSum += live;
-                rawOfPublished += raw;
-                latestPublished = m;
-            } else {
-                String state = now < cutoff + options.publishAllowance().toMillis() ? "open" : raw > 0 ? "missing" : "empty";
-                if (state.equals("missing")) {
-                    missing++;
+
+            long live = minute.liveViews();
+            boolean settling = now < cutoff + options.settle().toMillis();
+            point.put("state", "published").put("live", live).put("gap", raw - live).put("provisional", settling);
+            latest = minute;
+            published++;
+            liveTotal += live;
+            gap += raw - live;
+            provisional |= settling;
+            for (var row : minute.rows()) {
+                if (row.liveViews() > 0) {
+                    rankings.merge(row.postcode(), row.liveViews(), Long::sum);
                 }
-                p.put("state", state);
-                p.putNull("live");
-                p.putNull("gap");
-                p.put("provisional", false);
             }
         }
 
-        if (latestPublished == null) {
+        root.putObject("totals").put("raw", rawTotal).put("live", liveTotal).put("gap_published_minutes", gap)
+                .put("published_minutes", published).put("missing_minutes", missing).put("provisional", provisional);
+        addLatest(root, latest, now);
+        addRankings(root, rankings, liveTotal);
+        root.put("status", status(jobs, latest == null ? firstRaw : latest, missing, now));
+    }
+
+    private static void addLatest(ObjectNode root, DuckChecks.Minute latest, long now) {
+        if (latest == null) {
             root.putNull("latest_minute");
-        } else {
-            ObjectNode latest = root.putObject("latest_minute");
-            DuckChecks.MinuteTotals t = totals.get(latestPublished);
-            long live = t == null || t.liveViews() == null ? 0 : t.liveViews();
-            long raw = t == null ? 0 : t.rawViews();
-            latest.put("minute", OutputLayout.isoSeconds(latestPublished));
-            latest.put("live", live);
-            latest.put("raw", raw);
-            latest.put("gap", raw - live);
-            latest.put("visits_per_second", Math.round(live / 60.0 * 100) / 100.0);
-            latest.put("age_seconds", (now - (latestPublished + OutputLayout.MINUTE_MS)) / 1000);
+            return;
         }
-        ObjectNode tot = root.putObject("totals");
-        tot.put("raw", rawSum);
-        tot.put("live", liveSum);
-        tot.put("gap_published_minutes", rawOfPublished - liveSum);
-        tot.put("published_minutes", liveOnly.size());
-        tot.put("missing_minutes", missing);
-        tot.put("provisional", anyProvisional);
+        long live = latest.liveViews();
+        long raw = latest.rawViews();
+        root.putObject("latest_minute").put("minute", OutputLayout.isoSeconds(latest.start()))
+                .put("live", live).put("raw", raw).put("gap", raw - live)
+                .put("visits_per_second", Math.round(live / 60.0 * 100) / 100.0)
+                .put("age_seconds", (now - latest.start() - OutputLayout.MINUTE_MS) / 1000);
+    }
 
-        ArrayNode topArray = root.putArray("top_districts");
-        for (DuckChecks.Row r : top) {
-            topArray.addObject().put("postcode", r.postcode()).put("pageviews", r.liveViews());
+    private void addRankings(ObjectNode root, Map<String, Long> counts, long total) {
+        ArrayNode top = root.putArray("top_districts");
+        var byViews = Map.Entry.<String, Long>comparingByValue(Comparator.reverseOrder());
+        var ranked = counts.entrySet().stream().sorted(byViews.thenComparing(Map.Entry::getKey))
+                .limit(options.topDistricts()).toList();
+        for (var row : ranked) {
+            top.addObject().put("postcode", row.getKey()).put("pageviews", row.getValue());
         }
-        if (top.isEmpty()) {
+        if (ranked.isEmpty()) {
             root.putNull("leader");
-        } else {
-            root.putObject("leader").put("postcode", top.get(0).postcode()).put("pageviews", top.get(0).liveViews())
-                    .put("share", liveSum == 0 ? 0 : Math.round(top.get(0).liveViews() * 1000.0 / liveSum) / 1000.0);
+            return;
         }
+        var leader = ranked.get(0);
+        root.putObject("leader").put("postcode", leader.getKey()).put("pageviews", leader.getValue())
+                .put("share", Math.round(leader.getValue() * 1000.0 / total) / 1000.0);
+    }
 
-        boolean jobsKnown = !jobs.isEmpty();
-        boolean allRunning = jobsKnown && Sources.JOBS.stream().allMatch(name ->
-                jobs.stream().anyMatch(j -> j.job().equals(name) && j.running()));
-        Long reference = latestPublished == null ? firstRawMinute : latestPublished;
-        boolean stale = reference != null
-                && now - (reference + OutputLayout.MINUTE_MS) > options.staleAfter().toMillis();
-        String status;
-        if (rawSum == 0 && latestPublished == null) {
-            status = allRunning || !jobsKnown ? "idle" : "degraded";
-        } else if (stale) {
-            status = "stale";
-        } else if (missing > 0 || (jobsKnown && !allRunning)) {
-            status = "degraded";
-        } else {
-            status = "ok";
+    private String status(List<Sources.JobHealth> jobs, DuckChecks.Minute reference, int missing, long now) {
+        boolean stopped = !jobs.isEmpty() && Sources.JOBS.stream().anyMatch(name ->
+                jobs.stream().noneMatch(job -> job.job().equals(name) && job.running()));
+        if (reference == null) {
+            return stopped ? "degraded" : "idle";
         }
-        root.put("status", status);
+        if (now - reference.start() - OutputLayout.MINUTE_MS > options.staleAfter().toMillis()) {
+            return "stale";
+        }
+        return stopped || missing > 0 ? "degraded" : "ok";
     }
 
     private List<Sources.JobHealth> safeJobs() {
@@ -274,20 +232,8 @@ public final class SnapshotBuilder {
         }
     }
 
-    private static void putLong(ObjectNode n, String field, Long v) {
-        if (v == null) {
-            n.putNull(field);
-        } else {
-            n.put(field, v);
-        }
-    }
-
-    private static void putTime(ObjectNode n, String field, Long millis) {
-        if (millis == null) {
-            n.putNull(field);
-        } else {
-            n.put(field, OutputLayout.isoSeconds(millis));
-        }
+    private static String iso(Instant time) {
+        return time == null ? null : OutputLayout.isoSeconds(time.toEpochMilli());
     }
 
     public static byte[] toBytes(ObjectNode snapshot) throws IOException {

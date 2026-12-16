@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-ARG MAVEN_IMAGE=maven:3.9.16-eclipse-temurin-17
+ARG MAVEN_IMAGE=maven:3.9.16-eclipse-temurin-17@sha256:1a352420f7aba21f5ad08df31bab55f74c013fb491f1ae8ab1dd7ff9ed698584
 ARG JRE_IMAGE=eclipse-temurin:17-jre
 ARG FLINK_IMAGE=flink:2.3.1-java17
 ARG TERRAFORM_IMAGE=hashicorp/terraform:1.17.3

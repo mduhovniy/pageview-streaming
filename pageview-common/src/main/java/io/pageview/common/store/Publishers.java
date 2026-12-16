@@ -65,12 +65,7 @@ public final class Publishers {
      */
     public static SnapshotOutcome publishSnapshot(ObjectStore store, String key, byte[] body,
                                                   SourcePosition maxPosition, long records) {
-        String digest = Digests.sha256Hex(body);
-        Map<String, String> meta = Map.of(
-                META_SHA256, digest,
-                META_SOURCE, maxPosition.stream(),
-                META_MAX_SEQUENCE, maxPosition.sequence(),
-                META_RECORDS, Long.toString(records));
+        Map<String, String> meta = snapshotMetadata(body, maxPosition, records);
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             Optional<ObjectStore.ObjectInfo> existing = store.head(key);
             if (existing.isEmpty()) {
@@ -91,7 +86,7 @@ public final class Publishers {
                 return SnapshotOutcome.SKIPPED_NEWER_EXISTS;
             }
             if (order == 0) {
-                if (digest.equals(info.metadata().get(META_SHA256))) {
+                if (meta.get(META_SHA256).equals(info.metadata().get(META_SHA256))) {
                     return SnapshotOutcome.IDENTICAL;
                 }
                 throw new SnapshotConflictException("Snapshot conflict for " + key + " at " + maxPosition);
@@ -101,6 +96,14 @@ public final class Publishers {
             }
         }
         throw new IllegalStateException("Could not publish " + key + " after " + MAX_ATTEMPTS + " conditional attempts");
+    }
+
+    /** Both scheduled snapshots and late appends must leave the next writer the same recovery information. */
+    public static Map<String, String> snapshotMetadata(byte[] body, SourcePosition position, long records) {
+        return Map.of(META_SHA256, Digests.sha256Hex(body),
+                META_SOURCE, position.stream(),
+                META_MAX_SEQUENCE, position.sequence(),
+                META_RECORDS, Long.toString(records));
     }
 
     /** Position recorded on an existing snapshot. Missing or unreadable metadata yields empty (treated as oldest). */

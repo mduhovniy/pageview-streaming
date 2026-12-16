@@ -9,7 +9,6 @@ import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.runtime.checkpoint.OperatorSubtaskState;
 import org.apache.flink.streaming.api.operators.KeyedProcessOperator;
 import org.apache.flink.streaming.util.KeyedOneInputStreamOperatorTestHarness;
-import org.apache.flink.streaming.util.ProcessFunctionTestHarnesses;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,16 +36,17 @@ class RawHourWriterTest {
     }
 
     private KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String> harness() throws Exception {
-        return ProcessFunctionTestHarnesses.forKeyedProcessFunction(
-                new RawHourWriter(ObjectStoreSpec.of("memory://" + name), Duration.ofSeconds(15)), e -> 0, Types.INT);
+        return harness(null);
     }
 
-    private KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String> restored(OperatorSubtaskState state)
+    private KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String> harness(OperatorSubtaskState state)
             throws Exception {
+        var writer = new RawHourWriter(ObjectStoreSpec.of("memory://" + name), Duration.ofSeconds(15));
         var h = new KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String>(
-                new KeyedProcessOperator<>(new RawHourWriter(ObjectStoreSpec.of("memory://" + name), Duration.ofSeconds(15))),
-                e -> 0, Types.INT);
-        h.initializeState(state);
+                new KeyedProcessOperator<>(writer), e -> 0, Types.INT);
+        if (state != null) {
+            h.initializeState(state);
+        }
         h.open();
         return h;
     }
@@ -55,7 +55,8 @@ class RawHourWriterTest {
 
     private void send(KeyedOneInputStreamOperatorTestHarness<Integer, PageviewEnvelope, String> h,
                       long n, String value, String arrivalIso) throws Exception {
-        h.processElement(transport.visit(n, UUID.randomUUID().toString(), value, t(arrivalIso)), t(arrivalIso));
+        long arrival = t(arrivalIso);
+        h.processElement(transport.visit(n, UUID.randomUUID().toString(), value, arrival), arrival);
     }
 
     private String body(String key) {
@@ -135,7 +136,7 @@ class RawHourWriterTest {
             h.setProcessingTime(15_000); // PUT with offsets 0..1, then the job "crashes" before checkpoint 2
             assertThat(body(H10)).isEqualTo("a\nb\n");
         }
-        try (var h = restored(checkpoint)) {
+        try (var h = harness(checkpoint)) {
             // The restored buffer holds only "a"; a refresh must not replace the newer object.
             h.setProcessingTime(30_000);
             assertThat(body(H10)).isEqualTo("a\nb\n");

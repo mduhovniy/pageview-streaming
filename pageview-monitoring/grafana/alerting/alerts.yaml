@@ -1,4 +1,4 @@
-# Demo alert profile: 1 minute window, at least 5 deliveries. Keep the rules in step with ../default/alerts.yaml.
+# start.sh fills in the rate window and the minimum number of deliveries.
 apiVersion: 1
 groups:
   - orgId: 1
@@ -16,8 +16,14 @@ groups:
             model:
               refId: A
               instant: true
-              expr: '(sum by (job_name) (increase(flink_taskmanager_job_task_operator_duplicates{job_name="pageview_postcode_agg_stream"}[1m])) / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[1m])), 1) > 0.05) and (sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[1m])) >= 5)'
-          - refId: C
+              expr: >-
+                (sum by (job_name) (increase(flink_taskmanager_job_task_operator_duplicates{job_name="pageview_postcode_agg_stream"}[@window@]))
+                / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[@window@])), 1)
+                > 0.05)
+                and (sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[@window@])) >= @minimum@)
+          # All queries return positive values only when the rule should fire.
+          - &positive
+            refId: C
             datasourceUid: __expr__
             model:
               refId: C
@@ -31,7 +37,7 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "More than 5% of business deliveries to the aggregation job repeated an event_id."
-          observed: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ else }}Unknown{{ end }} duplicates in 1m (limit 5%).'
+          observed: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ else }}Unknown{{ end }} duplicates in @window@ (limit 5%).'
           action: 'Check producer retries and repeated event IDs.'
       - uid: pv-late-rate
         title: Late rate above 5%
@@ -43,22 +49,20 @@ groups:
             model:
               refId: A
               instant: true
-              expr: '(clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name="pageview_postcode_agg_stream"}[1m])) - sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name="pageview_postcode_agg_stream"}[1m])), 0) / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[1m])), 1) > 0.05) and (sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[1m])) >= 5)'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+              expr: >-
+                (clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name="pageview_postcode_agg_stream"}[@window@]))
+                - sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name="pageview_postcode_agg_stream"}[@window@])), 0)
+                / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[@window@])), 1)
+                > 0.05)
+                and (sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[@window@])) >= @minimum@)
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: warning}
         annotations:
           summary: "More than 5% of business deliveries missed minuteEnd + grace. Consider a longer GRACE_SECONDS."
-          observed: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ else }}Unknown{{ end }} late in 1m (limit 5%).'
+          observed: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ else }}Unknown{{ end }} late in @window@ (limit 5%).'
           action: 'Compare the generator delay with the grace period.'
       - uid: pv-closed-on-time
         title: On-time visits reached a closed minute
@@ -70,22 +74,15 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name="pageview_postcode_agg_stream"}[1m])) > 0'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+              expr: 'sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name="pageview_postcode_agg_stream"}[@window@])) > 0'
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: warning}
         annotations:
           summary: "Check for an offset reset, replay or backwards arrival clock before changing the grace period."
-          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} visits in 1m.'
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} visits in @window@.'
           action: 'Check consumer offsets and the broker clock.'
       - uid: pv-invalid
         title: Invalid records
@@ -97,22 +94,15 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'increase(flink_taskmanager_job_task_operator_invalid_records{job_name="pageview_postcode_agg_stream"}[1m]) >= 3'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+              expr: 'increase(flink_taskmanager_job_task_operator_invalid_records{job_name="pageview_postcode_agg_stream"}[@window@]) >= 3'
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: warning}
         annotations:
           summary: "At least three values failed validation."
-          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} invalid deliveries in 1m.'
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} invalid deliveries in @window@.'
           action: 'Check the event schema and timestamps.'
       - uid: pv-send-failures
         title: Generator sink errors
@@ -124,22 +114,17 @@ groups:
             model:
               refId: A
               instant: true
-              expr: '(sum(increase(flink_taskmanager_job_task_operator_numRecordsSendErrors{job_name="pageview_generator_stream"}[1m])) or sum(increase(flink_taskmanager_job_task_operator_numRecordsOutErrors{job_name="pageview_generator_stream"}[1m]))) >= 3'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+              expr: >-
+                (sum(increase(flink_taskmanager_job_task_operator_numRecordsSendErrors{job_name="pageview_generator_stream"}[@window@]))
+                or sum(increase(flink_taskmanager_job_task_operator_numRecordsOutErrors{job_name="pageview_generator_stream"}[@window@]))) >= 3
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: warning}
         annotations:
           summary: "At least three records were not accepted by the stream. The sink retries; consumers deduplicate."
-          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} send errors in 1m.'
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} send errors in @window@.'
           action: 'Inspect generator logs and Kafka availability.'
       - uid: pv-generator-job-absent
         title: Generator job not running
@@ -152,14 +137,7 @@ groups:
               refId: A
               instant: true
               expr: 'absent(flink_jobmanager_job_uptime{job_name="pageview_generator_stream"})'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 30s
@@ -179,14 +157,7 @@ groups:
               refId: A
               instant: true
               expr: 'absent(flink_jobmanager_job_uptime{job_name="pageview_raw_stream"})'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 30s
@@ -206,14 +177,7 @@ groups:
               refId: A
               instant: true
               expr: 'absent(flink_jobmanager_job_uptime{job_name="pageview_postcode_agg_stream"})'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 30s
@@ -232,22 +196,15 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'increase(flink_jobmanager_job_numberOfFailedCheckpoints[1m]) >= 2'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+              expr: 'increase(flink_jobmanager_job_numberOfFailedCheckpoints[@window@]) >= 2'
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: critical}
         annotations:
           summary: "Consecutive checkpoint failures."
-          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} failed checkpoints in 1m.'
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} failed checkpoints in @window@.'
           action: 'Check the last checkpoint failure in Flink.'
       - uid: pv-restarts
         title: Repeated job restarts
@@ -259,22 +216,15 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'increase(flink_jobmanager_job_numRestarts[1m]) >= 3'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+              expr: 'increase(flink_jobmanager_job_numRestarts[@window@]) >= 3'
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: critical}
         annotations:
           summary: "A job restarted repeatedly, for example because S3 writes cannot be confirmed."
-          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} restarts in 1m.'
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} restarts in @window@.'
           action: 'Open job exceptions in Flink and check storage access.'
       - uid: pv-consumer-lag
         title: Sustained consumer lag
@@ -286,15 +236,9 @@ groups:
             model:
               refId: A
               instant: true
-              expr: '(max by (job_name) (flink_taskmanager_job_task_operator_KafkaSourceReader_KafkaConsumer_records_lag_max) or max by (job_name) (flink_taskmanager_job_task_operator_millisBehindLatest)) > 100'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+              expr: >-
+                (max by (job_name) (flink_taskmanager_job_task_operator_KafkaSourceReader_KafkaConsumer_records_lag_max) or max by (job_name) (flink_taskmanager_job_task_operator_millisBehindLatest)) > 100
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 2m
@@ -314,14 +258,7 @@ groups:
               refId: A
               instant: true
               expr: 'flink_taskmanager_job_task_operator_raw_unpublished_age_ms{job_name="pageview_raw_stream"} > 45000'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
@@ -341,14 +278,7 @@ groups:
               refId: A
               instant: true
               expr: 'flink_taskmanager_job_task_operator_pending_minute_overdue_ms{job_name="pageview_postcode_agg_stream"} > 30000'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
@@ -367,22 +297,15 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'increase(flink_taskmanager_job_task_operator_minute_publish_conflicts{job_name="pageview_postcode_agg_stream"}[1m]) > 0'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: A
-              conditions:
-                - evaluator: {type: gt, params: [0]}
+              expr: 'increase(flink_taskmanager_job_task_operator_minute_publish_conflicts{job_name="pageview_postcode_agg_stream"}[@window@]) > 0'
+          - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: critical}
         annotations:
           summary: "A replay produced different counts for an existing minute. The original object was kept for diagnosis."
-          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} conflicting writes in 1m.'
+          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} conflicting writes in @window@.'
           action: 'Compare the original minute with the replay before retrying.'
 contactPoints:
   - orgId: 1

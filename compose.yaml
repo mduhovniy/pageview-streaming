@@ -51,6 +51,26 @@ x-flink-image: &flink-image
     context: .
     target: flink
 
+# Use the same job settings on first submission and on a manual restart.
+x-flink-admin: &flink-admin
+  <<: *flink-image
+  entrypoint: ["/opt/pageview/flink-admin.sh"]
+  environment:
+    <<: [*kafka-env, *s3-env, *traffic-env]
+    GRACE_SECONDS: ${GRACE_SECONDS:-5}
+    FUTURE_SKEW_SECONDS: "60"
+    DEDUP_HORIZON_SECONDS: "3600"
+    RAW_REFRESH_SECONDS: "15"
+    CHECKPOINT_INTERVAL_SECONDS: "10"
+  volumes:
+    - flink-data:/flink-data
+
+x-monitoring-image: &monitoring-image
+  image: pageview-streaming/monitoring:local
+  build:
+    context: .
+    target: monitoring
+
 services:
   localstack:
     # The pinned Community image works without a token or a mounted Docker socket.
@@ -147,18 +167,8 @@ services:
         condition: service_healthy
 
   job-submit:
-    <<: *flink-image
-    entrypoint: ["/opt/pageview/flink-admin.sh"]
+    <<: *flink-admin
     command: ["submit-all"]
-    environment:
-      <<: [*kafka-env, *s3-env, *traffic-env]
-      GRACE_SECONDS: ${GRACE_SECONDS:-5}
-      FUTURE_SKEW_SECONDS: "60"
-      DEDUP_HORIZON_SECONDS: "3600"
-      RAW_REFRESH_SECONDS: "15"
-      CHECKPOINT_INTERVAL_SECONDS: "10"
-    volumes:
-      - flink-data:/flink-data
     depends_on:
       jobmanager:
         condition: service_healthy
@@ -181,7 +191,9 @@ services:
 
   grafana:
     image: grafana/grafana:13.4.0
+    entrypoint: ["/bin/sh", "/opt/alerts/start.sh"]
     environment:
+      ALERT_PROFILE: ${ALERT_PROFILE:-default}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
@@ -198,7 +210,7 @@ services:
       - ./pageview-monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
       # Alert thresholds: default (5 min window, >= 50 deliveries) or demo (1 min, >= 5):
       #   ALERT_PROFILE=demo docker compose up -d grafana
-      - ./pageview-monitoring/grafana/alerting/${ALERT_PROFILE:-default}:/etc/grafana/provisioning/alerting:ro
+      - ./pageview-monitoring/grafana/alerting:/opt/alerts:ro
       - ./pageview-monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
       - "127.0.0.1:3000:3000"
@@ -219,10 +231,7 @@ services:
   # Shared dashboard snapshot (monitor/latest.json) and the read-only page on http://localhost:8082.
   # Also recounts recently closed minutes with DuckDB for Prometheus.
   watch:
-    image: pageview-streaming/monitoring:local
-    build:
-      context: .
-      target: monitoring
+    <<: *monitoring-image
     command: ["watch"]
     environment:
       <<: *s3-env
@@ -243,10 +252,7 @@ services:
 
   verify:
     profiles: [tools]
-    image: pageview-streaming/monitoring:local
-    build:
-      context: .
-      target: monitoring
+    <<: *monitoring-image
     command: ["verify"]
     environment:
       <<: *s3-env
@@ -256,24 +262,14 @@ services:
 
   admin:
     profiles: [tools]
-    <<: *flink-image
-    entrypoint: ["/opt/pageview/flink-admin.sh"]
+    <<: *flink-admin
     command: ["status"]
-    environment:
-      <<: [*kafka-env, *s3-env, *traffic-env]
-      GRACE_SECONDS: ${GRACE_SECONDS:-5}
-      FUTURE_SKEW_SECONDS: "60"
-      DEDUP_HORIZON_SECONDS: "3600"
-      RAW_REFRESH_SECONDS: "15"
-      CHECKPOINT_INTERVAL_SECONDS: "10"
-    volumes:
-      - flink-data:/flink-data
 
   # Build and run the tests in a container, as CI does: docker compose run --rm it
   # The source is mounted read-only and copied before the build.
   it:
     profiles: [tools]
-    image: maven:3.10.0-eclipse-temurin-27
+    image: maven:3.10.0-eclipse-temurin-27@sha256:a83dca2f65c72ace081f55a63231adbd6d88741caa4fdc68f7d5c9e450d1070c
     working_dir: /build
     command:
       - sh

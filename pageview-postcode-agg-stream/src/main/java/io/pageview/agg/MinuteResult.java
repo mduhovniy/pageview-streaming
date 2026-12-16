@@ -1,49 +1,17 @@
 package io.pageview.agg;
 
-import java.util.Arrays;
+import java.util.Collections;
+import java.util.Map;
+import java.util.TreeMap;
 
-/**
- * Final live counts for one UTC minute: postcodes in ascending order with their counts. Parallel arrays keep
- * this a Flink POJO without generic collections.
- */
-public class MinuteResult {
+/** A closed window. Sorting once here makes the NDJSON identical on replay. */
+public record MinuteResult(long minuteStart, long cutoff, Map<String, Long> counts) {
 
-    public long minuteStart;
-    public long cutoff;
-    public String[] postcodes;
-    public long[] counts;
-
-    public MinuteResult() {
-    }
-
-    public MinuteResult(long minuteStart, long cutoff, String[] postcodes, long[] counts) {
-        this.minuteStart = minuteStart;
-        this.cutoff = cutoff;
-        this.postcodes = postcodes;
-        this.counts = counts;
+    public MinuteResult {
+        counts = Collections.unmodifiableMap(new TreeMap<>(counts));
     }
 
     public long total() {
-        return Arrays.stream(counts).sum();
-    }
-
-    @Override
-    public boolean equals(Object o) {
-        return o instanceof MinuteResult r && r.minuteStart == minuteStart && r.cutoff == cutoff
-                && Arrays.equals(r.postcodes, postcodes) && Arrays.equals(r.counts, counts);
-    }
-
-    @Override
-    public int hashCode() {
-        return Long.hashCode(minuteStart);
-    }
-
-    @Override
-    public String toString() {
-        StringBuilder b = new StringBuilder("MinuteResult{" + minuteStart);
-        for (int i = 0; i < postcodes.length; i++) {
-            b.append(", ").append(postcodes[i]).append('=').append(counts[i]);
-        }
-        return b.append('}').toString();
+        return counts.values().stream().mapToLong(Long::longValue).sum();
     }
 }

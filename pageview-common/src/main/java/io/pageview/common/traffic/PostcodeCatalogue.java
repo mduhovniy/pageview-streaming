@@ -2,78 +2,43 @@ package io.pageview.common.traffic;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.SplittableRandom;
-import java.util.regex.Pattern;
 
-/** A bounded catalogue of synthetic UK postcodes, one per curated district. */
+/** The generator and the bounded dashboard labels share one list of synthetic postcodes. */
 public final class PostcodeCatalogue {
 
-    private static final Pattern OUTWARD = Pattern.compile("[A-PR-UWYZ][A-HK-Y]?[0-9]{1,2}");
-    private static final String UNIT_LETTERS = "ABDEFGHJLNPQRSTUWXYZ";
-    private static final PostcodeCatalogue DEFAULT = load("postcode-districts.txt");
+    private static final List<String> RANKED = load();
+    private static final Set<String> POSTCODES = Set.copyOf(RANKED);
 
-    private final List<String> ranked;
-    private final Set<String> postcodes;
-
-    private PostcodeCatalogue(List<String> districts) {
-        // Rank the original districts so adding the inward code preserves popularity and replay order.
-        List<String> r = new ArrayList<>(districts);
-        r.sort(java.util.Comparator.comparingLong((String d) -> SyntheticTraffic.mix(d.hashCode(), 0x9E3779B97F4A7C15L))
-                .thenComparing(d -> d));
-        this.ranked = r.stream().map(PostcodeCatalogue::examplePostcode).toList();
-        this.postcodes = Set.copyOf(ranked);
+    private PostcodeCatalogue() {
     }
 
-    private static String examplePostcode(String district) {
-        var random = new SplittableRandom(district.hashCode());
-        return district + " " + random.nextInt(10)
-                + UNIT_LETTERS.charAt(random.nextInt(UNIT_LETTERS.length()))
-                + UNIT_LETTERS.charAt(random.nextInt(UNIT_LETTERS.length()));
+    public static Set<String> postcodes() {
+        return POSTCODES;
     }
 
-    public Set<String> postcodes() {
-        return postcodes;
+    /** Squaring a uniform draw favours the first few entries. */
+    public static String skewedPostcode(double draw) {
+        return RANKED.get((int) (draw * draw * RANKED.size()));
     }
 
-    public static PostcodeCatalogue standard() {
-        return DEFAULT;
-    }
-
-    private static PostcodeCatalogue load(String resource) {
-        try (InputStream in = PostcodeCatalogue.class.getResourceAsStream(resource)) {
-            if (in == null) {
-                throw new IllegalStateException("missing catalogue resource " + resource);
+    private static List<String> load() {
+        var resource = PostcodeCatalogue.class.getResourceAsStream("postcodes.txt");
+        if (resource == null) {
+            throw new IllegalStateException("Missing postcodes.txt");
+        }
+        try (var reader = new BufferedReader(new InputStreamReader(resource, StandardCharsets.UTF_8))) {
+            var codes = reader.lines().map(String::strip).filter(line -> !line.isEmpty() && !line.startsWith("#")).toList();
+            if (codes.isEmpty() || codes.stream().distinct().count() != codes.size()) {
+                throw new IllegalStateException("Expected a nonempty list of unique postcodes");
             }
-            Set<String> seen = new LinkedHashSet<>();
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    line = line.strip();
-                    if (line.isEmpty() || line.startsWith("#")) {
-                        continue;
-                    }
-                    if (!OUTWARD.matcher(line).matches() || !seen.add(line)) {
-                        throw new IllegalStateException("invalid or repeated catalogue entry " + line);
-                    }
-                }
-            }
-            return new PostcodeCatalogue(new ArrayList<>(seen));
+            return codes;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    /** A uniform draw in [0, 1) gives a few busy postcodes and a long tail. */
-    public String skewedPostcode(double u) {
-        int idx = (int) Math.floor(u * u * ranked.size());
-        return ranked.get(Math.min(idx, ranked.size() - 1));
     }
 }

@@ -42,34 +42,36 @@ public class DeduplicateFunction extends KeyedProcessFunction<String, PageviewEn
 
     @Override
     public void open(OpenContext openContext) {
-        firstSeen = getRuntimeContext().getState(new ValueStateDescriptor<>("first-seen", Types.LONG));
-        duplicates = getRuntimeContext().getMetricGroup().counter("duplicates");
-        getRuntimeContext().getMetricGroup().addGroup("KinesisAnalytics")
-                .gauge("LastCompletedCheckpoint", (Gauge<Long>) () -> lastCompleted);
-        getRuntimeContext().getMetricGroup().addGroup("KinesisAnalytics").gauge("VisitDuplicates", (Gauge<Long>) duplicates::getCount);
-        contractViolations = getRuntimeContext().getMetricGroup().counter("event_id_contract_violations");
-        unique = getRuntimeContext().getMetricGroup().counter("unique_deliveries");
+        var context = getRuntimeContext();
+        firstSeen = context.getState(new ValueStateDescriptor<>("first-seen", Types.LONG));
+        var metrics = context.getMetricGroup();
+        duplicates = metrics.counter("duplicates");
+        contractViolations = metrics.counter("event_id_contract_violations");
+        unique = metrics.counter("unique_deliveries");
+        var cloud = metrics.addGroup("KinesisAnalytics");
+        cloud.gauge("LastCompletedCheckpoint", (Gauge<Long>) () -> lastCompleted);
+        cloud.gauge("VisitDuplicates", (Gauge<Long>) duplicates::getCount);
     }
 
     @Override
-    public void processElement(PageviewEnvelope e, Context ctx, Collector<PageviewEnvelope> out) throws Exception {
-        if (!e.eventIdValid) {
+    public void processElement(PageviewEnvelope event, Context ctx, Collector<PageviewEnvelope> out) throws Exception {
+        if (!event.eventIdValid()) {
             contractViolations.inc();
         }
         Long first = firstSeen.value();
         if (first != null) {
             long expiry = first + horizonMillis;
             // The next watermark may still be behind this record, particularly during replay.
-            if (e.arrivalMillis < expiry) {
+            if (event.arrivalMillis() < expiry) {
                 duplicates.inc();
                 return;
             }
             ctx.timerService().deleteEventTimeTimer(expiry);
         }
-        firstSeen.update(e.arrivalMillis);
-        ctx.timerService().registerEventTimeTimer(e.arrivalMillis + horizonMillis);
+        firstSeen.update(event.arrivalMillis());
+        ctx.timerService().registerEventTimeTimer(event.arrivalMillis() + horizonMillis);
         unique.inc();
-        out.collect(e);
+        out.collect(event);
     }
 
     @Override

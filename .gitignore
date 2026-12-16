@@ -7,14 +7,20 @@ dependency-reduced-pom.xml
 
 # IDEs and OS
 .idea/
-.serena/
+/.*/
+!/.github/
 *.iml
 .vscode/
 .DS_Store
 
 # Private material kept beside the repo, never published
 *.pdf
-pageview-pipeline-conversation.html
+/*.html
+/*-NOTES.md
+*.log
+*.zip
+*.age
+*.agekey
 
 # Secrets and local overrides
 .aws/

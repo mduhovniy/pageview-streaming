@@ -1,6 +1,6 @@
 # AWS EU-1 deployment
 
-The owner runs [AWS EU-1 Deployment](https://github.com/mduhovniy/pageview-streaming/actions/workflows/aws.yml) from `main` in one personal account in `eu-west-1`. There is one Terraform stack and one state key. PRs and merges run CI only.
+The repository owner starts [AWS EU-1 Deployment](../.github/workflows/aws.yml) from `main` in `eu-west-1`. The workflow manages a single Terraform workload using a persistent S3 state key. Pull requests and merges run CI only.
 
 | Goal | Action | What remains |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ The owner runs [AWS EU-1 Deployment](https://github.com/mduhovniy/pageview-strea
 2. In **Actions → AWS EU-1 Deployment → Run workflow**, select `main`, leave **destroy** unchecked and keep the [defaults](#inputs) for the first run. Choose **Run workflow**. If `main` changed before the fetch, dispatch a new run for its current revision.
 3. Follow the job log. Docker builds three job JARs and one shared Lambda package. A size and architecture check runs before AWS sign-in. Terraform opens the private S3 state, then applies [the entire stack](../infra/aws).
 4. On first creation, the single Kinesis shard and storage precede the applications. The raw and aggregation readers start before the generator. The generator also waits for the monitoring resources. The workflow checks the four S3 packages, resumes any stopped applications in reader-first order and checks all three are `RUNNING`.
-5. Open **Dashboard** and **snapshot** in the run summary. On a fresh stream, allow for checkpoints, the minute boundary, grace and a monitor refresh. The startup check sends six deliveries. Both readers discard one duplicate. The archive includes one late visit, so expect `probe.raw = 5` and `probe.live = 4`. A restored generator skips a completed check.
+5. In the AWS console, select `eu-west-1` and open **API Gateway → APIs → pv-eu1-dashboard → Stages → `$default`**. Open the invoke URL for the dashboard and append `/snapshot` for the JSON response. On a fresh stream, allow for checkpoints, the minute boundary, grace and a monitor refresh. The startup check sends six deliveries. Both readers discard one duplicate. The archive includes one late visit, so expect `probe.raw = 5` and `probe.live = 4`. A restored generator skips a completed check.
 6. Confirm the latest minute advances and the three jobs checkpoint. For each job open **Managed Service for Apache Flink → Streaming applications → application → Apache Flink dashboard** in `eu-west-1`. The [public dashboard](Monitoring.md#shared-dashboard-in-aws) shows aggregate results. Each Flink UI requires AWS sign-in.
 
 ## Inputs
@@ -41,7 +41,7 @@ To pause the whole pipeline, stop `pv-eu1-gen` first, let both readers catch up 
 
 ## Update or destroy
 
-**Update.** Run from `main` with **destroy** unchecked after merging a code change or to change traffic settings. The workflow starts all three applications again, even if you stopped them before the update.
+**Update.** Run from `main` with **destroy** unchecked after merging a code change or to change traffic settings. Run only one deployment against this state at a time. GitHub concurrency applies within a single repository. The S3 lock protects Terraform operations across runners. The workflow starts all three applications again, even if you stopped them before the update.
 
 * Terraform uploads four objects under `artifacts/<run-id>-<attempt>/`. The applications and both Lambda functions reference the new keys. [Create before destroy](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#create_before_destroy) keeps the previous packages available until Terraform switches their consumers.
 * Terraform deletes the superseded objects from the unversioned workload bucket. The workflow [lists versions](https://docs.aws.amazon.com/cli/latest/reference/s3api/list-object-versions.html) and fails unless the only entries under `artifacts/` are the four expected, nonempty, unversioned JARs with no delete markers. Normal updates preserve `raw/`, `agg/` and `monitor/`.
@@ -58,4 +58,4 @@ At 1 TPS with a lightly used dashboard, plan for about **$0.80/hour running** or
 * Three applications use six [billable KPUs](https://aws.amazon.com/managed-service-apache-flink/pricing/) including orchestration. At [EU-1 rates](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesisAnalytics/current/eu-west-1/index.json), that is $0.72/hour plus about $0.023/hour for 150 GB of running storage using a 720-hour month.
 * The [provisioned Kinesis shard](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesis/current/eu-west-1/index.json) costs about $0.017/hour even when idle. Monitoring, backups, retained [S3 data and requests](https://aws.amazon.com/s3/pricing/), public traffic and deployment time add variable charges.
 
-Check Billing for remaining credits. The $90 budget sends an email and [can lag behind usage](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html). It cannot cap charges or stop the stack.
+Check remaining credits in Billing and configure an AWS budget for actual monthly spend before credits. [Email alerts can lag behind usage](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html). They cannot cap charges or stop the stack.

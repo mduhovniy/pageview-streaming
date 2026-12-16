@@ -1,87 +1,42 @@
 package io.pageview.common.flink;
 
+import io.pageview.common.PageviewContract;
 import io.pageview.common.stream.SourcePosition;
 
 import java.util.Arrays;
 import java.util.Objects;
 
-/**
- * One delivery as both consumers see it, independent of the transport: the kind (visit or progress), the stable
- * event id, the original value bytes, the transport's arrival time and the source position.
- *
- * <p>{@link #stream} names one ordered sequence, for example {@code kafka:pageviews:0} or
- * {@code kinesis:pageviews-run:shardId-000000000000}. {@link #sequence} is the position inside it as a decimal
- * string: a Kafka offset, or a Kinesis sequence number that can be wider than 64 bits. Compare positions only with
- * {@link SourcePosition}. A Flink POJO (public fields, no-arg constructor) so it serialises without Kryo.
- */
-public class PageviewEnvelope {
+/** A broker delivery. Its identity and arrival clock travel separately from the original JSON bytes. */
+public record PageviewEnvelope(SourcePosition position, long arrivalMillis, boolean arrivalTrusted,
+                               String eventId, Kind kind, byte[] value) {
 
-    public String stream;
-    public String sequence;
-    /** Transport arrival time in epoch milliseconds: Kafka LogAppendTime or Kinesis ApproximateArrivalTimestamp. */
-    public long arrivalMillis;
-    /** False when the transport could not prove the arrival clock, for example a Kafka CreateTime topic. */
-    public boolean arrivalTrusted;
-    /** The producer's event id, or null when absent. */
-    public String eventId;
-    /** True when {@link #eventId} parses as a UUID. */
-    public boolean eventIdValid;
-    public boolean progress;
-    /** True when the transport metadata did not follow the contract (unknown record type or partition key). */
-    public boolean metadataInvalid;
-    public byte[] value;
+    /** Unknown metadata is counted as a contract violation, but the payload still reaches the readers. */
+    public enum Kind { VISIT, PROGRESS, UNKNOWN }
 
-    public PageviewEnvelope() {
+    public boolean eventIdValid() {
+        return PageviewContract.isUuid(eventId);
     }
 
-    public PageviewEnvelope(String stream, String sequence, long arrivalMillis, boolean arrivalTrusted,
-                            String eventId, boolean eventIdValid, boolean progress, byte[] value) {
-        this.stream = stream;
-        this.sequence = sequence;
-        this.arrivalMillis = arrivalMillis;
-        this.arrivalTrusted = arrivalTrusted;
-        this.eventId = eventId;
-        this.eventIdValid = eventIdValid;
-        this.progress = progress;
-        this.value = value;
-    }
-
-    public SourcePosition position() {
-        return new SourcePosition(stream, sequence);
-    }
-
-    /** The transport delivery identity, used when the producer broke the event-id contract. */
-    public String deliveryId() {
-        return "delivery:" + stream + "/" + sequence;
-    }
-
-    /** Deduplication identity: the producer's event id when valid, otherwise the delivery identity. */
+    /** Without a valid producer ID we can only recognise a replay at the same source position. */
     public String identity() {
-        return eventIdValid ? eventId : deliveryId();
+        return eventIdValid() ? eventId : "delivery:" + position.stream() + "/" + position.sequence();
     }
 
     @Override
-    public boolean equals(Object o) {
-        if (this == o) {
-            return true;
-        }
-        if (!(o instanceof PageviewEnvelope e)) {
-            return false;
-        }
-        return arrivalMillis == e.arrivalMillis && arrivalTrusted == e.arrivalTrusted
-                && eventIdValid == e.eventIdValid && progress == e.progress && metadataInvalid == e.metadataInvalid
-                && Objects.equals(stream, e.stream) && Objects.equals(sequence, e.sequence)
-                && Objects.equals(eventId, e.eventId) && Arrays.equals(value, e.value);
+    public boolean equals(Object other) {
+        return other instanceof PageviewEnvelope event && position.equals(event.position)
+                && arrivalMillis == event.arrivalMillis && arrivalTrusted == event.arrivalTrusted
+                && Objects.equals(eventId, event.eventId) && kind == event.kind && Arrays.equals(value, event.value);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(stream, sequence);
+        return position.hashCode();
     }
 
-    /** Never includes the value or event id: logs carry positions and reason codes only. */
+    /** Keep payloads and event IDs out of logs. */
     @Override
     public String toString() {
-        return "PageviewEnvelope{" + stream + "@" + sequence + ", arrival=" + arrivalMillis + ", progress=" + progress + "}";
+        return "PageviewEnvelope{" + position + ", arrival=" + arrivalMillis + ", kind=" + kind + "}";
     }
 }

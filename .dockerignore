@@ -1,7 +1,7 @@
 **/target
 .git
 .aws
-.serena
+.*
 .env
 .env.*
 **/*.pem
@@ -13,7 +13,11 @@
 **/.terraform
 *.pdf
 *.md
-pageview-pipeline-conversation.html
+/*.html
+*.log
+*.zip
+**/*.age
+**/*.agekey
 docs
 out
 **/__pycache__

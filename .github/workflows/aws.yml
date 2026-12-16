@@ -2,14 +2,18 @@ name: AWS EU-1 Deployment
 run-name: EU-1 ${{ inputs.destroy && 'destroy' || 'deploy' }} from ${{ github.ref_name }}
 
 on:
+  # GitHub always shows the "Use workflow from" branch selector for manual runs. Only main can deploy:
+  # the job condition, the aws-eu-1 environment branch rule and the AWS OIDC trust policy all require it.
   workflow_dispatch:
     inputs:
       destroy:
-        description: Destroy the workload and data. Leave unchecked to deploy and keep running.
+        description: >-
+          Runs from main only. Runs from other branches are skipped.
+          Destroy the workload and data. Leave unchecked to deploy and keep running.
         type: boolean
         default: false
       tps:
-        description: Visits per second (1–50)
+        description: Visits per second (1–1000)
         type: string
         default: "1"
       late_percent:

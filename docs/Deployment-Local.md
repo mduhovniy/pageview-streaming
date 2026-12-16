@@ -61,7 +61,7 @@ The generator schedules each visit two checkpoint intervals ahead. With ten-seco
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `TPS` | 1 | Generate 1 to 50 whole visits per second. |
+| `TPS` | 1 | Generate 1 to 1000 whole visits per second. The ceiling matches one Kinesis shard in AWS. |
 | `LATE_PERCENT` | 0.1 | Hold back this percentage of visits, keeping their original timestamps. |
 | `LATE_DELAY_MINUTES` | 2 | Keep delayed visits in checkpointed state for 1 to 30 whole minutes. |
 | `DUPLICATE_PERCENT` | 0.1 | Repeat this percentage of visits with the same `event_id` and bytes. |

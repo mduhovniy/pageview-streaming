@@ -19,13 +19,13 @@ variable "expected_account_id" {
 }
 
 variable "tps" {
-  description = "Logical visits per second."
+  description = "Logical visits per second, up to the 1,000 records per second one Kinesis shard accepts."
   type        = number
   default     = 1
 
   validation {
-    condition     = var.tps >= 1 && var.tps <= 50 && floor(var.tps) == var.tps
-    error_message = "tps must be a whole number from 1 to 50."
+    condition     = var.tps >= 1 && var.tps <= 1000 && floor(var.tps) == var.tps
+    error_message = "tps must be a whole number from 1 to 1000."
   }
 }
 

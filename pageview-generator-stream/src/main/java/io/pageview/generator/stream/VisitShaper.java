@@ -34,6 +34,9 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
     private static final long HEARTBEAT_MS = 1000L;
     private static final long PROBE_MARGIN_MS = 20_000L;
     private static final long LATE_PROBE_MS = 2_000L;
+    // The queue normally holds the lead (20 s) of visits. Its cap is two minutes of visits, at least 20,000.
+    private static final int MIN_SCHEDULE_CAPACITY = 20_000;
+    private static final int SCHEDULE_SECONDS = 120;
 
     private final TrafficConfig config;
     private final int probeGrace;
@@ -82,7 +85,7 @@ public class VisitShaper extends KeyedProcessFunction<Integer, Long, OutgoingRec
 
     @Override
     public void initializeState(FunctionInitializationContext context) throws Exception {
-        schedule = new VisitSchedule(context);
+        schedule = new VisitSchedule(context, Math.max(MIN_SCHEDULE_CAPACITY, config.tps() * SCHEDULE_SECONDS));
     }
 
     @Override

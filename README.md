@@ -40,6 +40,6 @@ See the [architecture diagram and output examples](docs/Architecture.md) or [mon
 
 Local runs use Kafka and LocalStack. The [AWS deployment](docs/Deployment-AWS.md) uses the same jobs with Kinesis, Managed Flink and S3 in `eu-west-1`. Review [cloud access and state protection](docs/Cloud-Security.md) first.
 
-Pull requests and merges run CI only. After CI passes on `main`, the repository owner can select **Actions → AWS EU-1 Deployment → Run workflow**. Choose `main` and leave **destroy** unchecked. Find the [dashboard](docs/Monitoring.md#shared-dashboard-in-aws) in the AWS console.
+Pull requests and merges run CI only. After CI passes on `main`, the repository owner can select **Actions → AWS EU-1 Deployment → Run workflow**. Choose `main` and leave **destroy** unchecked. GitHub always shows the branch selector, but runs from other branches are skipped. Find the [dashboard](docs/Monitoring.md#shared-dashboard-in-aws) in the AWS console.
 
 **There is no shutdown timer.** Stop all three applications between sessions to lower costs. Kinesis, monitoring and storage still incur charges. Run the workflow with **destroy** checked to remove the workload and its data. Terraform state stays in a separate private S3 bucket.

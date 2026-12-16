@@ -29,9 +29,7 @@ on:
         type: string
         default: "5"
 
-permissions:
-  contents: read
-  id-token: write
+permissions: {}
 
 concurrency:
   group: aws-eu-1
@@ -39,17 +37,19 @@ concurrency:
 
 jobs:
   deploy:
+    name: Manage the EU-1 workload
+    permissions:
+      contents: read # Fetch the selected revision.
+      id-token: write # Exchange the signed GitHub identity for a short-lived AWS session.
     if: >-
-      github.ref == 'refs/heads/main' && github.repository_id == '1494074536' &&
-      github.actor_id == '12655866' && github.triggering_actor == github.actor
+      github.ref == 'refs/heads/main' && github.repository_id == vars.DEPLOY_REPOSITORY_ID &&
+      github.actor_id == vars.DEPLOY_ACTOR_ID && github.actor == github.repository_owner &&
+      github.triggering_actor == github.actor
     environment: aws-eu-1
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       TF_IN_AUTOMATION: "1"
-      TF_VAR_expected_account_id: ${{ secrets.PAGEVIEW_AWS_ACCOUNT_ID }}
-      TF_VAR_alarm_topic_arn: ${{ secrets.ALARM_TOPIC_ARN }}
-      TF_VAR_permissions_boundary_arn: ${{ secrets.WORKLOAD_BOUNDARY_ARN }}
     steps:
       - name: Fetch main and reject stale dispatches
         env:
@@ -88,38 +88,62 @@ jobs:
       - name: Open the EU-1 state
         env:
           STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          ACCOUNT: ${{ secrets.PAGEVIEW_AWS_ACCOUNT_ID }}
         run: |
+          set -euo pipefail
           terraform -chdir=infra/aws init -input=false -lockfile=readonly \
             -backend-config="bucket=${STATE_BUCKET:?}" \
-            -backend-config="allowed_account_ids=[\"$TF_VAR_expected_account_id\"]"
+            -backend-config="allowed_account_ids=[\"${ACCOUNT:?}\"]" >/dev/null 2>&1 || {
+            echo "::error::Cannot open the deployment state. Check the environment, account, state bucket and provider lock."
+            exit 1
+          }
 
-      - name: Destroy workload and data
-        id: destroy
-        if: inputs.destroy
-        run: |
-          terraform -chdir=infra/aws destroy -input=false -auto-approve -lock-timeout=5m
-          echo "EU-1 workload and data removed. Terraform state remains in S3." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Deploy infrastructure and pipelines
-        id: apply
-        if: ${{ !inputs.destroy }}
+      - name: Apply or destroy the EU-1 workload
+        id: rollout
         env:
+          DESTROY: ${{ inputs.destroy }}
+          TF_VAR_expected_account_id: ${{ secrets.PAGEVIEW_AWS_ACCOUNT_ID }}
+          TF_VAR_alarm_topic_arn: ${{ secrets.ALARM_TOPIC_ARN }}
+          TF_VAR_permissions_boundary_arn: ${{ secrets.WORKLOAD_BOUNDARY_ARN }}
           TF_VAR_deployment_id: ${{ github.run_id }}-${{ github.run_attempt }}
           TF_VAR_tps: ${{ inputs.tps }}
           TF_VAR_late_percent: ${{ inputs.late_percent }}
           TF_VAR_late_delay_minutes: ${{ inputs.late_delay_minutes }}
           TF_VAR_duplicate_percent: ${{ inputs.duplicate_percent }}
           TF_VAR_grace_seconds: ${{ inputs.grace_seconds }}
-        run: terraform -chdir=infra/aws apply -input=false -auto-approve -lock-timeout=5m
+        run: |
+          set -euo pipefail
+          case "$DESTROY" in
+            true)
+              operation=destroy
+              unset TF_VAR_deployment_id TF_VAR_tps TF_VAR_late_percent TF_VAR_late_delay_minutes \
+                TF_VAR_duplicate_percent TF_VAR_grace_seconds
+              ;;
+            false) operation=apply ;;
+            *) exit 1 ;;
+          esac
+
+          # Only publish resource types and counts. Raw diagnostics can include account and endpoint details.
+          terraform -chdir=infra/aws "$operation" -input=false -auto-approve -lock-timeout=5m -json 2>/dev/null |
+            jq --unbuffered -c '
+              if .type == "change_summary" then .changes | {add, change, remove}
+              elif .type == "apply_complete" or .type == "apply_errored" then
+                {event: .type, resource: .hook.resource.resource_type}
+              else empty end'
+          if [[ "$DESTROY" == true ]]; then
+            echo "EU-1 workload and data removed. Terraform state remains in S3." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Verify that only this release remains in S3
         if: ${{ !inputs.destroy }}
+        env:
+          ACCOUNT: ${{ secrets.PAGEVIEW_AWS_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          release=$(terraform -chdir=infra/aws output -json release)
+          release=$(terraform -chdir=infra/aws output -json release 2>/dev/null)
           bucket=$(jq -er '.bucket' <<<"$release")
-          aws s3api list-object-versions --bucket "$bucket" --expected-bucket-owner "$TF_VAR_expected_account_id" \
-            --prefix artifacts/ --output json |
+          aws s3api list-object-versions --bucket "$bucket" --expected-bucket-owner "$ACCOUNT" \
+            --prefix artifacts/ --output json 2>/dev/null |
             jq -e --argjson expected "$release" --arg prefix "artifacts/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/" '
               (.DeleteMarkers | length) == 0 and
               (.Versions | length) == 4 and
@@ -131,7 +155,7 @@ jobs:
         if: ${{ !inputs.destroy }}
         run: |
           set -euo pipefail
-          apps=$(terraform -chdir=infra/aws output -json applications)
+          apps=$(terraform -chdir=infra/aws output -json applications 2>/dev/null)
           for job in raw aggregation generator; do
             name=$(jq -er --arg job "$job" '.[$job]' <<<"$apps")
             status() {
@@ -151,15 +175,14 @@ jobs:
             echo "$name is $state"
             test "$state" = RUNNING
           done
-          url=$(terraform -chdir=infra/aws output -raw dashboard_url)
           {
             echo "### EU-1 is running"
             echo "[$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA) deployed. Four current JARs verified."
-            echo "[Dashboard]($url) and [snapshot](${url%/}/snapshot)"
+            echo "Open the EU-1 API Gateway console and select pv-eu1-dashboard for the dashboard URL."
             echo "Stop all three applications between sessions. Run this workflow with **destroy** to remove the workload and data."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report incomplete deployment or cleanup
-        if: failure() && (steps.apply.outcome == 'failure' || steps.apply.outcome == 'success' || steps.destroy.outcome == 'failure')
+        if: failure() && (steps.rollout.outcome == 'failure' || steps.rollout.outcome == 'success')
         run: |
-          echo "::warning::Resources may still be running. Check the EU-1 stack before retrying. Destroy removes the workload and its data."
+          echo "::warning::Resources may still be running. Check the inputs, CloudTrail events and EU-1 stack before retrying. Destroy removes the workload and its data."

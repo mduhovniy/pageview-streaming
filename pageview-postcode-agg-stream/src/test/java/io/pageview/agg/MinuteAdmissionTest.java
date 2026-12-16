@@ -18,7 +18,7 @@ class MinuteAdmissionTest {
     private static final Duration GRACE = Duration.ofSeconds(5);
 
     private static StreamRecord<VisitEvent> visit(long payload, long broker) {
-        return new StreamRecord<>(new VisitEvent("SW19", payload, broker, "kafka:pageviews:0@0"), broker);
+        return new StreamRecord<>(new VisitEvent("SW19", payload, broker), broker);
     }
 
     @Test
@@ -30,7 +30,7 @@ class MinuteAdmissionTest {
             h.processElement(visit(59_000, 65_000));
             h.processElement(visit(59_000, 65_001));
             h.processElement(visit(59_000, 65_156));
-            assertThat(h.extractOutputValues()).extracting(v -> v.arrivalMillis).containsExactly(64_999L);
+            assertThat(h.extractOutputValues()).extracting(VisitEvent::arrivalMillis).containsExactly(64_999L);
             assertThat(((StreamRecord<?>) h.getOutput().element()).getTimestamp()).isEqualTo(58_000L);
             assertThat(operator.overdueMillis(66_000)).isEqualTo(1_000L);
 
@@ -53,7 +53,7 @@ class MinuteAdmissionTest {
             h.processWatermark(new Watermark(64_999));
             h.processElement(visit(59_000, 64_000));
             h.processElement(visit(60_000, 65_002));
-            assertThat(h.extractOutputValues()).extracting(v -> v.eventMillis).containsExactly(60_000L);
+            assertThat(h.extractOutputValues()).extracting(VisitEvent::eventMillis).containsExactly(60_000L);
         }
     }
 
@@ -87,7 +87,7 @@ class MinuteAdmissionTest {
             h.processElement(visit(1_000, 59_999));
             h.processElement(visit(59_000, 60_000));
             h.processWatermark(Watermark.MAX_WATERMARK);
-            assertThat(h.extractOutputValues()).extracting(v -> v.eventMillis).containsExactly(1_000L);
+            assertThat(h.extractOutputValues()).extracting(VisitEvent::eventMillis).containsExactly(1_000L);
             assertThat(h.getOutput()).endsWith(Watermark.MAX_WATERMARK);
         }
         assertThatThrownBy(() -> new MinuteAdmission(Duration.ofMillis(-1)))
@@ -105,7 +105,7 @@ class MinuteAdmissionTest {
             h.open();
             h.processElement(visit(end - 1_000, cutoff - 1));   // +4.999 s with the default grace: counts
             h.processElement(visit(end - 1_000, cutoff));       // +5.000 s: late, raw only
-            assertThat(h.extractOutputValues()).extracting(v -> v.arrivalMillis).containsExactly(cutoff - 1);
+            assertThat(h.extractOutputValues()).extracting(VisitEvent::arrivalMillis).containsExactly(cutoff - 1);
         }
     }
 }

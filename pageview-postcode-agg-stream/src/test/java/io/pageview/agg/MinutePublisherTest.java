@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -18,8 +19,8 @@ class MinutePublisherTest {
     void aConflictKeepsTheOriginalAndEmitsNoSuccess() throws Exception {
         String store = "publish-" + java.util.UUID.randomUUID();
         var publisher = new MinutePublisher(ObjectStoreSpec.of("memory://" + store));
-        var original = new MinuteResult(0, 65_000, new String[]{"SW19"}, new long[]{1});
-        var changed = new MinuteResult(0, 65_000, new String[]{"SW19"}, new long[]{2});
+        var original = new MinuteResult(0, 65_000, Map.of("SW19", 1L));
+        var changed = new MinuteResult(0, 65_000, Map.of("SW19", 2L));
         try (var h = new OneInputStreamOperatorTestHarness<>(new ProcessOperator<>(publisher))) {
             h.open();
             h.processElement(original, 0);
@@ -38,7 +39,7 @@ class MinutePublisherTest {
     @Test
     void rendersExactlyTheThreeRequestedFieldsPerRow() {
         long m = Instant.parse("2026-12-12T10:04:00Z").toEpochMilli();
-        byte[] body = MinutePublisher.render(new MinuteResult(m, m + 65_000, new String[]{"EC2", "SW19"}, new long[]{1, 3}));
+        byte[] body = MinutePublisher.render(new MinuteResult(m, m + 65_000, Map.of("SW19", 3L, "EC2", 1L)));
         assertThat(new String(body, StandardCharsets.UTF_8)).isEqualTo(
                 "{\"postcode\":\"EC2\",\"window_start\":\"2026-12-12T10:04:00Z\",\"pageviews\":1}\n"
                         + "{\"postcode\":\"SW19\",\"window_start\":\"2026-12-12T10:04:00Z\",\"pageviews\":3}\n");
@@ -46,13 +47,13 @@ class MinutePublisherTest {
 
     @Test
     void escapesPostcodes() {
-        byte[] body = MinutePublisher.render(new MinuteResult(0, 0, new String[]{"A\"B"}, new long[]{1}));
+        byte[] body = MinutePublisher.render(new MinuteResult(0, 0, Map.of("A\"B", 1L)));
         assertThat(new String(body, StandardCharsets.UTF_8)).contains("\"A\\\"B\"");
     }
 
     @Test
     void metricsKeepFullGeneratedPostcodesAndLimitUnknownLabels() {
-        for (String postcode : PostcodeCatalogue.standard().postcodes()) {
+        for (String postcode : PostcodeCatalogue.postcodes()) {
             assertThat(MinutePublisher.postcodeLabel(postcode)).isEqualTo(postcode);
         }
         assertThat(MinutePublisher.postcodeLabel("SW19")).isEqualTo("other");

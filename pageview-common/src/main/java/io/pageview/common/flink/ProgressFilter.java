@@ -35,23 +35,23 @@ public class ProgressFilter extends RichFilterFunction<PageviewEnvelope> {
     }
 
     @Override
-    public boolean filter(PageviewEnvelope e) {
-        if (!e.arrivalTrusted) {
+    public boolean filter(PageviewEnvelope event) {
+        if (!event.arrivalTrusted()) {
             untrustedArrival.inc();
             if (!warned) {
                 warned = true;
-                LOG.warn("record {} has no trusted arrival time; check the topic's message.timestamp.type", e.position());
+                LOG.warn("record {} has no trusted arrival time; check the topic's message.timestamp.type", event.position());
             }
         }
-        if (e.arrivalMillis < maxArrival) {
+        if (event.arrivalMillis() < maxArrival) {
             arrivalRegressions.inc();
         } else {
-            maxArrival = e.arrivalMillis;
+            maxArrival = event.arrivalMillis();
         }
-        if (e.metadataInvalid) {
+        if (event.kind() == PageviewEnvelope.Kind.UNKNOWN) {
             invalidMetadata.inc();
         }
-        if (e.progress) {
+        if (event.kind() == PageviewEnvelope.Kind.PROGRESS) {
             progress.inc();
             return false;
         }

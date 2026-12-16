@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: read # Fetch the revision under test.
 
 concurrency:
   group: ci-${{ github.ref }}

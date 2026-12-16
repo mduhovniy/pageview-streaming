@@ -1,6 +1,7 @@
 package io.pageview.common.flink;
 
 import io.pageview.common.PageviewContract;
+import io.pageview.common.flink.PageviewEnvelope.Kind;
 import io.pageview.common.stream.SourcePosition;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.connector.kinesis.source.serialization.KinesisDeserializationSchema;
@@ -24,24 +25,19 @@ public class KinesisEnvelopeDeserializer implements KinesisDeserializationSchema
 
     public static PageviewEnvelope toEnvelope(Record record, String streamName, String shardId) {
         String key = record.partitionKey();
-        boolean progress = PageviewContract.KINESIS_PROGRESS_KEY.equals(key);
+        Kind kind = Kind.UNKNOWN;
         String eventId = null;
-        if (key != null && key.startsWith(PageviewContract.KINESIS_VISIT_KEY_PREFIX)) {
+        if (PageviewContract.KINESIS_PROGRESS_KEY.equals(key)) {
+            kind = Kind.PROGRESS;
+        } else if (key != null && key.startsWith(PageviewContract.KINESIS_VISIT_KEY_PREFIX)) {
+            kind = Kind.VISIT;
             eventId = key.substring(PageviewContract.KINESIS_VISIT_KEY_PREFIX.length());
         }
+        var position = new SourcePosition(SourcePosition.kinesisStream(streamName, shardId), record.sequenceNumber());
         Instant arrival = record.approximateArrivalTimestamp();
         byte[] value = record.data() == null ? new byte[0] : record.data().asByteArray();
-        PageviewEnvelope e = new PageviewEnvelope(
-                SourcePosition.kinesisStream(streamName, shardId),
-                record.sequenceNumber(),
-                arrival == null ? 0L : arrival.toEpochMilli(),
-                arrival != null,
-                eventId,
-                PageviewContract.isUuid(eventId),
-                progress,
-                value);
-        e.metadataInvalid = !progress && eventId == null;
-        return e;
+        return new PageviewEnvelope(position, arrival == null ? 0L : arrival.toEpochMilli(),
+                arrival != null, eventId, kind, value);
     }
 
     /** {@code arn:aws:kinesis:<region>:<account>:stream/<name>} to {@code <name>}; anything else is kept as is. */

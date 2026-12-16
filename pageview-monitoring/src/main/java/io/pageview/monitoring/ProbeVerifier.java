@@ -2,17 +2,13 @@ package io.pageview.monitoring;
 
 import io.pageview.common.OutputLayout;
 import io.pageview.common.store.ObjectStore;
-import io.pageview.common.traffic.PostcodeCatalogue;
 import io.pageview.common.traffic.SyntheticTraffic;
 import io.pageview.common.traffic.TrafficConfig;
 import io.pageview.monitoring.snapshot.LocalSources;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -25,7 +21,7 @@ final class ProbeVerifier {
 
     ProbeVerifier(ObjectStore store, TrafficConfig config) {
         this.store = store;
-        this.traffic = new SyntheticTraffic(config, PostcodeCatalogue.standard());
+        this.traffic = new SyntheticTraffic(config);
     }
 
     boolean verify(LocalSources.Prometheus prometheus, Duration timeout) throws Exception {
@@ -96,14 +92,8 @@ final class ProbeVerifier {
             return false;
         }
 
-        Path tmp = Files.createTempDirectory("verify");
         try (DuckChecks duck = new DuckChecks()) {
-            var paths = new ArrayList<Path>();
-            for (var file : raw.entrySet()) {
-                paths.add(DuckChecks.download(file.getValue(), tmp, file.getKey()));
-            }
-            Path aggFile = DuckChecks.download(agg.get().body(), tmp, aggKey);
-            var counts = duck.compareMinute(paths, aggFile, minute / 1000);
+            var counts = duck.compareProbe(raw, agg.get().body(), minute);
             long archived = counts.stream().mapToLong(DuckChecks.Row::rawViews).sum();
             long counted = counts.stream().mapToLong(DuckChecks.Row::liveViews).sum();
             if (archived != 5 || counted != 4 || counts.stream().anyMatch(r -> r.gap() < 0)) {
@@ -112,8 +102,6 @@ final class ProbeVerifier {
             System.out.println("PASS  Five raw payloads and the sorted minute output match byte for byte");
             System.out.printf("PASS  DuckDB counted %d raw visits, %d live visits and one late visit%n", archived, counted);
             return true;
-        } finally {
-            DuckChecks.deleteDownloads(tmp);
         }
     }
 }

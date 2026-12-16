@@ -1,16 +1,14 @@
 # Pageview streaming
 
-Three single-slot Flink jobs generate visits, archive the original JSON and publish live counts by UK postcode for each UTC minute. DuckDB recounts the archive to show how many visits arrived after the live window closed.
+Three Flink jobs generate visits, archive the original JSON and count pageviews by postcode every minute. At 100,000 visits a day the average is about 1.16 visits per second. One Kafka partition or Kinesis shard is enough for this demo.
 
 ```json
 {"user_id":1234,"postcode":"EH4 3YE","webpage":"www.website.com/index.html","timestamp":1611662684}
 ```
 
-The generator uses 269 synthetic, two-part postcodes. Each district has a stable inward code so a replay produces the same bytes and the charts have a consistent set of labels.
-
 ## Run locally
 
-Give Docker about four CPUs and 8 GB of memory. Paste the block into a terminal at the repository root. The commands stop at the first error.
+Give Docker about four CPUs and 8 GB of memory. From the repository root, run the following commands.
 
 ```bash
 docker compose up --build -d --wait &&
@@ -18,24 +16,30 @@ docker compose run --rm -T admin status &&
 docker compose run --rm -T verify
 ```
 
-Expect three running jobs. On a fresh start, `verify` reports **5 raw visits, 4 live visits and 1 late visit**. Regular traffic continues automatically. Open [DuckDB](http://localhost:8082), [Flink](http://localhost:8081) or [Grafana](http://localhost:3000). Select **Last 10 minutes** in Grafana when comparing rankings.
+Expect three running jobs and `RESULT: PASS`. A fresh generator sends six deliveries. One is a duplicate, so the archive keeps **five visits**. One arrives late, so the live count is **four**. Regular traffic starts automatically.
 
-Export any local objects you need before `docker compose down`. The [local guide](docs/Local-Deployment.md) covers port conflicts, traffic settings and recovery.
+Open the [DuckDB dashboard](http://localhost:8082) to compare counts, [Flink](http://localhost:8081) to see the jobs or [Grafana](http://localhost:3000) for metrics. Select **Last 10 minutes** in Grafana to compare rankings.
+
+Stop with `docker compose down`. **Export any objects you need first.** LocalStack loses them when its container is removed. The [local guide](docs/Deployment-Local.md) covers exports, port conflicts, traffic settings and recovery.
+
+## Follow one visit
+
+A visit at 10:04:58 UTC belongs to the 10:04 minute. With five seconds of grace, a delivery at 10:05:03 counts. A delivery at 10:05:05 goes only to the archive.
+
+| Start here | What happens |
+| --- | --- |
+| [GeneratorJob](pageview-generator-stream/src/main/java/io/pageview/generator/stream/GeneratorJob.java) | Sends one visit per second by default. The event ID travels outside the JSON. |
+| [PageviewSource](pageview-common/src/main/java/io/pageview/common/flink/PageviewSource.java) | Each reader follows the stream independently and drops retries of the same ID for one hour. |
+| [RawPageviewJob](pageview-raw-stream/src/main/java/io/pageview/raw/RawPageviewJob.java) | Keeps the original bytes in one file per arrival hour under `raw/`. |
+| [PostcodeAggregationJob](pageview-postcode-agg-stream/src/main/java/io/pageview/agg/PostcodeAggregationJob.java) | Publishes one sorted file per populated event minute under `agg/`. |
+| [DuckChecks](pageview-monitoring/src/main/java/io/pageview/monitoring/DuckChecks.java) | Recounts the archive by event minute so you can see what arrived too late. |
+
+See the [architecture diagram and output examples](docs/Architecture.md) or [monitoring guide](docs/Monitoring.md) for the details.
 
 ## Run in AWS EU-1
 
-**Merging a pull request runs CI only.** After CI passes on `main`, follow the [first deployment guide](docs/AWS-Deployment.md) and open [AWS EU-1 Deployment](https://github.com/mduhovniy/pageview-streaming/actions/workflows/aws.yml). Choose `main` and leave **destroy** unchecked. The run summary links to the public dashboard and its JSON snapshot.
+Local runs use Kafka and LocalStack. The [AWS deployment](docs/Deployment-AWS.md) uses the same jobs with Kinesis, Managed Flink and S3 in `eu-west-1`. Review [cloud access and state protection](docs/Cloud-Security.md) first.
 
-One Terraform apply deploys the three Managed Flink applications, one Kinesis shard, private S3 storage and monitoring in `eu-west-1`. Each redeployment replaces the four JARs and checks that only the current release remains. Local runs use Kafka and LocalStack. Both start at one visit per second, 0.1% delayed by two minutes, 0.1% exact duplicates and five seconds of grace.
+Pull requests and merges run CI only. After CI passes on `main`, the repository owner can select **Actions → AWS EU-1 Deployment → Run workflow**. Choose `main` and leave **destroy** unchecked. Find the [dashboard](docs/Monitoring.md#shared-dashboard-in-aws) in the AWS console.
 
-**There is no shutdown timer.** Stop all three applications between sessions to lower costs. Kinesis, monitoring and storage still incur charges. Run the workflow again with **destroy** checked to remove the workload and its data. Terraform state stays in a separate private S3 bucket.
-
-## GitHub Actions
-
-| Workflow | Trigger | Purpose |
-| --- | --- | --- |
-| CI | Pull request or push to `main` | Build and run the unit tests in Docker |
-| AWS EU-1 Deployment | Owner dispatch on `main` | Deploy or destroy the single stack |
-| Dependabot Updates | Weekly | Propose grouped dependency updates for review |
-
-See [architecture](docs/Pageviews-Architecture.md) for event identity, [monitoring](docs/Monitoring.md) for counts and alerts, and [cloud security](docs/Cloud-Security.md) for access and state protection.
+**There is no shutdown timer.** Stop all three applications between sessions to lower costs. Kinesis, monitoring and storage still incur charges. Run the workflow with **destroy** checked to remove the workload and its data. Terraform state stays in a separate private S3 bucket.

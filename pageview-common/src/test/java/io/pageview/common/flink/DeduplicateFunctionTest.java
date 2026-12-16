@@ -29,7 +29,7 @@ class DeduplicateFunctionTest {
             h.processElement(visit(0, a, payload, 1_000), 1_000);
             h.processElement(visit(1, a, payload, 2_000), 2_000);
             h.processElement(visit(2, UUID.randomUUID().toString(), payload, 3_000), 3_000);
-            assertThat(h.extractOutputValues()).extracting(e -> e.sequence).containsExactly("0", "2");
+            assertThat(h.extractOutputValues()).extracting(event -> event.position().sequence()).containsExactly("0", "2");
         }
     }
 
@@ -42,7 +42,7 @@ class DeduplicateFunctionTest {
             h.processElement(visit(1, a, "{}", 3_599_999), 3_599_999);
             h.processWatermark(3_600_000);
             h.processElement(visit(2, a, "{}", 3_600_001), 3_600_001);
-            assertThat(h.extractOutputValues()).extracting(e -> e.sequence).containsExactly("0", "2");
+            assertThat(h.extractOutputValues()).extracting(event -> event.position().sequence()).containsExactly("0", "2");
         }
     }
 
@@ -56,7 +56,7 @@ class DeduplicateFunctionTest {
             h.processWatermark(3_600_000);
             h.processElement(visit(3, id, "{}", 3_600_001), 3_600_001);
             h.processElement(visit(4, id, "{}", 7_200_001), 7_200_001);
-            assertThat(h.extractOutputValues()).extracting(e -> e.sequence).containsExactly("0", "2", "4");
+            assertThat(h.extractOutputValues()).extracting(event -> event.position().sequence()).containsExactly("0", "2", "4");
         }
     }
 
@@ -67,7 +67,7 @@ class DeduplicateFunctionTest {
             h.processElement(visit(6, null, "{}", 0), 0);
             h.processElement(visit(5, "not-a-uuid", "{}", 0), 0);
             // Offsets 5 and 6 are distinct deliveries; offset 5 again is a replay of the same delivery.
-            assertThat(h.extractOutputValues()).extracting(e -> e.sequence).containsExactly("5", "6");
+            assertThat(h.extractOutputValues()).extracting(event -> event.position().sequence()).containsExactly("5", "6");
         }
     }
 
@@ -83,7 +83,7 @@ class DeduplicateFunctionTest {
             h.processElement(transport.visit(2, UUID.randomUUID().toString(), payload, 1_100), 1_100);
             h.processElement(transport.visit(3, null, payload, 1_200), 1_200);
             h.processElement(transport.visit(3, null, payload, 1_300), 1_300); // replay of the same delivery
-            assertThat(h.extractOutputValues()).extracting(e -> e.sequence)
+            assertThat(h.extractOutputValues()).extracting(event -> event.position().sequence())
                     .containsExactly(transport.sequence(0), transport.sequence(2), transport.sequence(3));
         }
     }

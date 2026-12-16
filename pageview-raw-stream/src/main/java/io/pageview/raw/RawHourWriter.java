@@ -23,7 +23,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
 import java.time.Duration;
-import java.util.Map;
+import java.util.Arrays;
 import java.util.Optional;
 
 /**
@@ -97,19 +97,19 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
     }
 
     @Override
-    public void processElement(PageviewEnvelope e, Context ctx, Collector<String> out) throws Exception {
-        if (containsLineBreak(e.value)) {
+    public void processElement(PageviewEnvelope event, Context ctx, Collector<String> out) throws Exception {
+        if (containsLineBreak(event.value())) {
             multiline.inc();
-            LOG.warn("skipped position={} reason=multiline_value", e.position());
+            LOG.warn("skipped position={} reason=multiline_value", event.position());
             return;
         }
-        SourcePosition position = e.position();
-        long hour = OutputLayout.hourStart(e.arrivalMillis);
+        SourcePosition position = event.position();
+        long hour = OutputLayout.hourStart(event.arrivalMillis());
         Long active = activeHour.value();
         if (active != null && hour < active) {
             // The arrival clock went back into a closed hour. Never reopen it in state; append to its object.
             regressions.inc();
-            appendToClosedHour(hour, e.value, position);
+            appendToClosedHour(hour, event.value(), position);
             return;
         }
         if (active != null && hour > active) {
@@ -121,16 +121,13 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
             ctx.timerService().registerEventTimeTimer(hour + OutputLayout.HOUR_MS);
             seedFromExistingObject(hour);
         }
-        Optional<SourcePosition> archivedUpTo = archivedPosition();
-        // Throws on a different stream: switching transports needs clean state and a fresh output prefix.
-        if (archivedUpTo.isPresent() && !position.isAfter(archivedUpTo.get())) {
-            // Already in the hour object we seeded from (a restart without this job's state).
+        // Comparing different partitions or shards throws instead of mixing their offsets.
+        if (maxSequence.value() != null && !position.isAfter(lastPosition())) {
             alreadyArchived.inc();
             return;
         }
-        lines.add(line(e.value));
-        positionStream.update(position.stream());
-        maxSequence.update(position.sequence());
+        lines.add(line(event.value()));
+        rememberPosition(position);
         Long n = records.value();
         records.update(n == null ? 1L : n + 1);
         appended.inc();
@@ -142,57 +139,45 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
         }
     }
 
-    private Optional<SourcePosition> archivedPosition() throws Exception {
-        String seq = maxSequence.value();
-        return seq == null ? Optional.empty() : Optional.of(new SourcePosition(positionStream.value(), seq));
+    private void rememberPosition(SourcePosition position) throws Exception {
+        positionStream.update(position.stream());
+        maxSequence.update(position.sequence());
+    }
+
+    private SourcePosition lastPosition() throws Exception {
+        return new SourcePosition(positionStream.value(), maxSequence.value());
     }
 
     private static byte[] line(byte[] value) {
-        byte[] line = new byte[value.length + 1];
-        System.arraycopy(value, 0, line, 0, value.length);
+        byte[] line = Arrays.copyOf(value, value.length + 1);
         line[value.length] = '\n';
         return line;
     }
 
-    /**
-     * Guarded append to the object of an earlier hour. The record is skipped when that object already holds its
-     * position; otherwise the extended body replaces the object only if its ETag is unchanged.
-     */
+    /** A clock regression changes an earlier hour without disturbing the active buffer. */
     private void appendToClosedHour(long hour, byte[] value, SourcePosition position) {
         String key = OutputLayout.rawHourKey(hour);
-        for (int attempt = 1; attempt <= 5; attempt++) {
-            Optional<ObjectStore.StoredObject> existing = store.get(key);
-            if (existing.isEmpty()) {
-                Map<String, String> meta = Map.of(Publishers.META_SHA256, io.pageview.common.Digests.sha256Hex(line(value)),
-                        Publishers.META_SOURCE, position.stream(), Publishers.META_MAX_SEQUENCE, position.sequence(),
-                        Publishers.META_RECORDS, "1");
-                if (store.createIfAbsent(key, line(value), meta)) {
-                    closedHourAppends.inc();
-                    LOG.info("raw closed hour {} created by a regressed arrival at {}", key, position);
-                    return;
-                }
-                continue;
-            }
-            ObjectStore.StoredObject obj = existing.get();
-            Optional<SourcePosition> stored = Publishers.storedPosition(obj.info().metadata());
-            if (stored.isPresent() && !position.isAfter(stored.get())) {
+        byte[] nextLine = line(value);
+        // On a concurrent update, read the new bytes and check the position again before appending.
+        for (int attempt = 0; attempt < 5; attempt++) {
+            var existing = readHour(key);
+            var last = existing.flatMap(object -> Publishers.storedPosition(object.info().metadata()));
+            if (last.isPresent() && !position.isAfter(last.get())) {
                 alreadyArchived.inc();
                 return;
             }
-            byte[] body = obj.body();
-            if (body.length > 0 && body[body.length - 1] != '\n') {
-                throw new IllegalStateException("Existing raw object " + key + " does not end with a line feed");
-            }
-            byte[] extended = new byte[body.length + value.length + 1];
-            System.arraycopy(body, 0, extended, 0, body.length);
-            System.arraycopy(line(value), 0, extended, body.length, value.length + 1);
-            long n = parseLong(obj.info().metadata().get(Publishers.META_RECORDS), 0L) + 1;
-            Map<String, String> meta = Map.of(Publishers.META_SHA256, io.pageview.common.Digests.sha256Hex(extended),
-                    Publishers.META_SOURCE, position.stream(), Publishers.META_MAX_SEQUENCE, position.sequence(),
-                    Publishers.META_RECORDS, Long.toString(n));
-            if (store.replaceIfMatch(key, extended, meta, obj.info().etag())) {
+
+            byte[] previous = existing.map(ObjectStore.StoredObject::body).orElseGet(() -> new byte[0]);
+            byte[] body = Arrays.copyOf(previous, previous.length + nextLine.length);
+            System.arraycopy(nextLine, 0, body, previous.length, nextLine.length);
+            long count = existing.map(RawHourWriter::recordCount).orElse(0L) + 1;
+            var metadata = Publishers.snapshotMetadata(body, position, count);
+            boolean written = existing.isEmpty()
+                    ? store.createIfAbsent(key, body, metadata)
+                    : store.replaceIfMatch(key, body, metadata, existing.get().info().etag());
+            if (written) {
                 closedHourAppends.inc();
-                LOG.info("raw closed hour {} extended by a regressed arrival at {} records={}", key, position, n);
+                LOG.info("raw closed hour {} extended at {} records={}", key, position, count);
                 return;
             }
         }
@@ -214,40 +199,41 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
         }
     }
 
-    /**
-     * Opening an hour whose object already exists means this writer has no buffer for data it published before,
-     * for example after a restart without its checkpoint. Start from the published bytes instead of an empty
-     * buffer, so the next snapshot extends the object rather than replacing it. Single partition or shard: its
-     * positions order the whole stream.
-     */
+    /** After a restart without state, extend the visible hour and skip positions already in the file. */
     private void seedFromExistingObject(long hour) throws Exception {
         String key = OutputLayout.rawHourKey(hour);
-        var existing = store.get(key);
+        var existing = readHour(key);
         if (existing.isEmpty() || existing.get().body().length == 0) {
             return;
         }
-        byte[] body = existing.get().body();
-        if (body[body.length - 1] != '\n') {
-            throw new IllegalStateException("Existing raw object " + key + " does not end with a line feed");
-        }
-        var meta = existing.get().info().metadata();
-        lines.add(body);
-        Optional<SourcePosition> stored = Publishers.storedPosition(meta);
+        var object = existing.get();
+        lines.add(object.body());
+        var stored = Publishers.storedPosition(object.info().metadata());
         if (stored.isPresent()) {
-            positionStream.update(stored.get().stream());
-            maxSequence.update(stored.get().sequence());
+            rememberPosition(stored.get());
         }
-        records.update(parseLong(meta.get(Publishers.META_RECORDS), 0L));
+        records.update(recordCount(object));
         seeded.inc();
         LOG.info("raw hour {} seeded from existing object: records={} max_position={}", key, records.value(),
                 stored.map(Object::toString).orElse("unknown"));
     }
 
-    private static long parseLong(String v, long dflt) {
+    private Optional<ObjectStore.StoredObject> readHour(String key) {
+        var existing = store.get(key);
+        if (existing.isPresent()) {
+            byte[] body = existing.get().body();
+            if (body.length > 0 && body[body.length - 1] != '\n') {
+                throw new IllegalStateException("Existing raw object " + key + " does not end with a line feed");
+            }
+        }
+        return existing;
+    }
+
+    private static long recordCount(ObjectStore.StoredObject object) {
         try {
-            return v == null ? dflt : Long.parseLong(v);
+            return Long.parseLong(object.info().metadata().getOrDefault(Publishers.META_RECORDS, "0"));
         } catch (NumberFormatException e) {
-            return dflt;
+            return 0L;
         }
     }
 
@@ -271,7 +257,7 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
             bos.write(l);
         }
         String key = OutputLayout.rawHourKey(hour);
-        SourcePosition position = new SourcePosition(positionStream.value(), maxSequence.value());
+        SourcePosition position = lastPosition();
         long n = records.value();
         Publishers.SnapshotOutcome outcome = Publishers.publishSnapshot(store, key, bos.toByteArray(), position, n);
         if (outcome == Publishers.SnapshotOutcome.SKIPPED_NEWER_EXISTS) {

@@ -1,7 +1,7 @@
 package io.pageview.common;
 
-import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -37,6 +37,7 @@ public final class PageviewParser {
 
     private static final ObjectMapper MAPPER = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
     private PageviewParser() {
@@ -47,33 +48,30 @@ public final class PageviewParser {
             return new Result(null, Rejection.MALFORMED_JSON);
         }
         JsonNode node;
-        try (JsonParser parser = MAPPER.createParser(value)) {
-            node = MAPPER.readTree(parser);
-            if (node == null || parser.nextToken() != null) {
-                // Empty input or trailing content after the object
-                return new Result(null, Rejection.MALFORMED_JSON);
-            }
+        try {
+            node = MAPPER.readTree(value);
         } catch (IOException e) {
             return new Result(null, Rejection.MALFORMED_JSON);
         }
         if (!node.isObject()) {
             return new Result(null, Rejection.MALFORMED_JSON);
         }
-        JsonNode userId = node.get("user_id");
-        JsonNode postcode = node.get("postcode");
-        JsonNode webpage = node.get("webpage");
-        JsonNode timestamp = node.get("timestamp");
-        if (userId == null || !userId.isIntegralNumber() || !userId.canConvertToLong()
-                || postcode == null || !postcode.isTextual()
-                || webpage == null || !webpage.isTextual()
-                || timestamp == null || !timestamp.isIntegralNumber() || !timestamp.canConvertToLong()) {
+        JsonNode userId = node.path("user_id");
+        JsonNode timestamp = node.path("timestamp");
+        String postcode = node.path("postcode").textValue();
+        String webpage = node.path("webpage").textValue();
+        if (!isInteger(userId) || !isInteger(timestamp) || postcode == null || webpage == null) {
             return new Result(null, Rejection.INVALID_FIELDS);
         }
-        String pc = postcode.textValue().strip();
-        long ts = timestamp.longValue();
-        if (pc.isEmpty() || pc.length() > MAX_POSTCODE_LENGTH || ts <= 0 || ts > MAX_EPOCH_SECONDS) {
+        postcode = postcode.strip();
+        long seconds = timestamp.longValue();
+        if (postcode.isEmpty() || postcode.length() > MAX_POSTCODE_LENGTH || seconds <= 0 || seconds > MAX_EPOCH_SECONDS) {
             return new Result(null, Rejection.INVALID_FIELDS);
         }
-        return new Result(new Pageview(userId.longValue(), pc, webpage.textValue(), ts), null);
+        return new Result(new Pageview(userId.longValue(), postcode, webpage, seconds), null);
+    }
+
+    private static boolean isInteger(JsonNode value) {
+        return value.isIntegralNumber() && value.canConvertToLong();
     }
 }

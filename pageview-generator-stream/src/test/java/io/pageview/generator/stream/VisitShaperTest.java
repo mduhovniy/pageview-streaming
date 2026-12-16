@@ -22,19 +22,14 @@ class VisitShaperTest {
     private static final long NOW = Instant.parse("2026-12-12T10:04:42.250Z").toEpochMilli();
 
     private static KeyedOneInputStreamOperatorTestHarness<Integer, Long, OutgoingRecord> harness(
-            TrafficConfig c, OperatorSubtaskState restore) throws Exception {
-        return harness(c, restore, -1);
+            TrafficConfig traffic, OperatorSubtaskState restore) throws Exception {
+        return harness(new VisitShaper(traffic, -1, 0), restore);
     }
 
     private static KeyedOneInputStreamOperatorTestHarness<Integer, Long, OutgoingRecord> harness(
-            TrafficConfig c, OperatorSubtaskState restore, int probeGrace) throws Exception {
-        return harness(c, restore, probeGrace, 0L);
-    }
-
-    private static KeyedOneInputStreamOperatorTestHarness<Integer, Long, OutgoingRecord> harness(
-            TrafficConfig c, OperatorSubtaskState restore, int probeGrace, long leadMillis) throws Exception {
+            VisitShaper shaper, OperatorSubtaskState restore) throws Exception {
         var h = new KeyedOneInputStreamOperatorTestHarness<Integer, Long, OutgoingRecord>(
-                new KeyedProcessOperator<>(new VisitShaper(c, probeGrace, leadMillis)), i -> 0, Types.INT);
+                new KeyedProcessOperator<>(shaper), index -> 0, Types.INT);
         if (restore != null) {
             h.initializeState(restore);
         }
@@ -65,7 +60,7 @@ class VisitShaperTest {
                 assertThat(parsed.valid()).isTrue();
                 assertThat(parsed.pageview().timestamp()).isEqualTo(NOW / 1000);
                 assertThat(parsed.pageview().userId()).isEqualTo(r.userId);
-                assertThat(PostcodeCatalogue.standard().postcodes()).contains(parsed.pageview().postcode());
+                assertThat(PostcodeCatalogue.postcodes()).contains(parsed.pageview().postcode());
             }
         }
     }
@@ -83,9 +78,8 @@ class VisitShaperTest {
             h.setProcessingTime(release);
             List<OutgoingRecord> out = visits(h);
             assertThat(out).hasSize(4);
-            assertThat(out.get(1).eventId).isEqualTo(out.get(0).eventId);
-            assertThat(out.get(1).value).isEqualTo(out.get(0).value);
-            assertThat(out.get(3).value).isEqualTo(out.get(2).value);
+            assertThat(out.get(1)).isEqualTo(out.get(0));
+            assertThat(out.get(3)).isEqualTo(out.get(2));
             assertThat(out.get(0).eventId).isNotEqualTo(out.get(2).eventId);
             // The original visit time is preserved, so the visit misses its minute's cutoff.
             assertThat(PageviewParser.parse(out.get(0).value).pageview().timestamp()).isEqualTo(NOW / 1000);
@@ -111,8 +105,7 @@ class VisitShaperTest {
             for (int s = 1; s <= 5; s++) {
                 h.setProcessingTime(NOW + s * 1000L);
             }
-            assertThat(h.extractOutputValues()).filteredOn(r -> r.progress).hasSize(5);
-            assertThat(h.extractOutputValues()).filteredOn(r -> r.progress)
+            assertThat(h.extractOutputValues()).filteredOn(r -> r.progress).hasSize(5)
                     .allSatisfy(r -> assertThat(r.value).isEmpty());
         }
     }
@@ -136,7 +129,7 @@ class VisitShaperTest {
         long deadline = start + 60_000L + 1000L * grace;
         OperatorSubtaskState checkpoint;
         List<OutgoingRecord> onTime;
-        try (var h = harness(config(100, 100), null, grace)) {
+        try (var h = harness(new VisitShaper(config(100, 100), grace, 0), null)) {
             // Starting too near the previous cutoff must wait for the next minute.
             h.setProcessingTime(deadline - 61_000L);
             h.processElement(0L, 0);
@@ -150,7 +143,7 @@ class VisitShaperTest {
             assertThat(onTime).allSatisfy(r -> assertThat(r.timestampSeconds).isEqualTo(start / 1000));
             checkpoint = h.snapshot(1, deadline - 58_000L);
         }
-        try (var h = harness(config(100, 100), checkpoint, grace)) {
+        try (var h = harness(new VisitShaper(config(100, 100), grace, 0), checkpoint)) {
             h.setProcessingTime(deadline);
             h.processElement(2L, 0);
             assertThat(visits(h)).isEmpty();
@@ -171,13 +164,13 @@ class VisitShaperTest {
     void changingGraceOnRestoreDoesNotMoveTheProbeToAnotherMinute() throws Exception {
         long start = Instant.parse("2026-12-12T10:00:00Z").toEpochMilli();
         OperatorSubtaskState checkpoint;
-        try (var h = harness(config(0, 0), null, 5)) {
+        try (var h = harness(new VisitShaper(config(0, 0), 5, 0), null)) {
             h.setProcessingTime(start + 10_000L);
             h.processElement(0L, 0);
             assertThat(visits(h)).hasSize(5);
             checkpoint = h.snapshot(1, start + 11_000L);
         }
-        try (var h = harness(config(0, 0), checkpoint, 75)) {
+        try (var h = harness(new VisitShaper(config(0, 0), 75, 0), checkpoint)) {
             h.setProcessingTime(start + 67_000L);
             h.processElement(1L, 0);
             assertThat(visits(h)).isEmpty();
@@ -192,7 +185,7 @@ class VisitShaperTest {
     void onlyDurableTimestampsReachTheSinkAndReplayBytesSurviveDowntime() throws Exception {
         OperatorSubtaskState saved;
         OutgoingRecord original;
-        try (var h = harness(config(0, 0), null, -1, 20_000)) {
+        try (var h = harness(new VisitShaper(config(0, 0), -1, 20_000), null)) {
             h.setProcessingTime(NOW);
             h.processElement(0L, NOW);
             saved = h.snapshot(1, NOW + 10_000);
@@ -205,7 +198,7 @@ class VisitShaperTest {
             original = visits(h).get(0);
             assertThat(original.timestampSeconds).isEqualTo(NOW / 1000 + 20);
         }
-        try (var h = harness(config(0, 0), saved, -1, 20_000)) {
+        try (var h = harness(new VisitShaper(config(0, 0), -1, 20_000), saved)) {
             h.setProcessingTime(NOW + 300_000);
             assertThat(visits(h)).containsExactly(original);
             h.processElement(1L, NOW + 300_000);

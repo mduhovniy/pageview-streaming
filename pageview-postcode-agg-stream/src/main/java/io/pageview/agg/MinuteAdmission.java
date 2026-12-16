@@ -86,9 +86,9 @@ final class MinuteAdmission extends AbstractStreamOperator<VisitEvent>
     @Override
     public void processElement(StreamRecord<VisitEvent> record) {
         VisitEvent visit = record.getValue();
-        long end = OutputLayout.minuteStart(visit.eventMillis) + OutputLayout.MINUTE_MS;
+        long end = visit.minuteStart() + OutputLayout.MINUTE_MS;
         // A record arrives before the watermark it advances. Check its own arrival time on every visit.
-        if (visit.arrivalMillis >= end + graceMillis) {
+        if (visit.arrivalMillis() >= end + graceMillis) {
             late.inc();
             return;
         }
@@ -100,7 +100,7 @@ final class MinuteAdmission extends AbstractStreamOperator<VisitEvent>
         }
         pending.add(end - 1);
         accepted.inc();
-        output.collect(new StreamRecord<>(visit, visit.eventMillis));
+        output.collect(new StreamRecord<>(visit, visit.eventMillis()));
     }
 
     @Override

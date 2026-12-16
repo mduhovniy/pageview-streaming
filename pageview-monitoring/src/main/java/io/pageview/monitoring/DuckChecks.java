@@ -1,22 +1,25 @@
 package io.pageview.monitoring;
 
+import io.pageview.common.OutputLayout;
+import io.pageview.common.store.ObjectStore;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
-/**
- * DuckDB SQL over downloaded snapshots. Each object is fetched in one GET first, so a query never reads across
- * an object replacement. Uses the built-in JSON reader only; no network extensions.
- */
+import static io.pageview.common.OutputLayout.HOUR_MS;
+import static io.pageview.common.OutputLayout.MINUTE_MS;
+
+/** Compare archived visits and final counts by event minute and postcode in one DuckDB query. */
 public final class DuckChecks implements AutoCloseable {
 
     public record Row(String postcode, long rawViews, long liveViews) {
@@ -25,143 +28,121 @@ public final class DuckChecks implements AutoCloseable {
         }
     }
 
-    static final String RAW_COLUMNS = "{user_id:'BIGINT', postcode:'VARCHAR', webpage:'VARCHAR', timestamp:'BIGINT'}";
-    static final String AGG_COLUMNS = "{postcode:'VARCHAR', window_start:'VARCHAR', pageviews:'BIGINT'}";
+    /** A missing file and a published file with no rows have different meanings on the dashboard. */
+    public record Minute(long start, boolean published, List<Row> rows) {
+        public long rawViews() {
+            return rows.stream().mapToLong(Row::rawViews).sum();
+        }
 
-    private final Connection conn;
-
-    public DuckChecks() throws SQLException {
-        conn = DriverManager.getConnection("jdbc:duckdb:");
-        try (Statement s = conn.createStatement()) {
-            s.execute("SET TimeZone = 'UTC'");
-            // No network extensions; keep any spill inside the process's temporary directory (Lambda: /tmp).
-            s.execute("SET autoinstall_known_extensions = false");
-            s.execute("SET autoload_known_extensions = false");
-            s.execute("SET temp_directory = '" + System.getProperty("java.io.tmpdir").replace("'", "''") + "/duckdb'");
+        public long liveViews() {
+            return rows.stream().mapToLong(Row::liveViews).sum();
         }
     }
 
-    /**
-     * Postcode comparison for one event minute: raw visits whose payload time falls in the minute, against the
-     * live minute file. A raw-only or live-only postcode still appears.
-     */
-    public List<Row> compareMinute(Collection<Path> rawFiles, Path aggFile, long minuteStartSeconds) throws SQLException {
-        String raw = rawSource(rawFiles);
-        String live = aggFile == null ? "(SELECT NULL::VARCHAR AS postcode, NULL::BIGINT AS pageviews WHERE false)"
-                : "read_ndjson(" + quote(aggFile) + ", columns=" + AGG_COLUMNS + ")";
-        String sql = "WITH raw_counts AS (\n"
-                + "  SELECT postcode, count(*) AS raw_views FROM " + raw + "\n"
-                + "  WHERE \"timestamp\" >= " + minuteStartSeconds + " AND \"timestamp\" < " + (minuteStartSeconds + 60)
-                + " AND postcode IS NOT NULL\n"
-                + "  GROUP BY postcode),\n"
-                + "live_counts AS (SELECT postcode, pageviews AS live_views FROM " + live + ")\n"
-                + "SELECT postcode, coalesce(raw_views, 0) AS raw_views, coalesce(live_views, 0) AS live_views\n"
-                + "FROM raw_counts FULL OUTER JOIN live_counts USING (postcode)\n"
-                + "ORDER BY postcode";
-        List<Row> rows = new ArrayList<>();
-        try (Statement s = conn.createStatement(); ResultSet r = s.executeQuery(sql)) {
-            while (r.next()) {
-                rows.add(new Row(r.getString(1), r.getLong(2), r.getLong(3)));
+    private final Path directory;
+
+    public DuckChecks() throws IOException {
+        directory = Files.createTempDirectory("recount");
+    }
+
+    /** Read complete event minutes, including visits delivered in a later arrival hour. */
+    public List<Minute> read(ObjectStore store, long now, int lookbackMinutes) throws IOException, SQLException {
+        long until = OutputLayout.minuteStart(now);
+        long from = until - lookbackMinutes * MINUTE_MS;
+        var live = new HashMap<Long, Path>();
+        for (long minute = from; minute < until; minute += MINUTE_MS) {
+            String key = OutputLayout.aggMinuteKey(minute);
+            var object = store.get(key);
+            if (object.isPresent()) {
+                live.put(minute, download(key, object.get().body()));
             }
         }
-        return rows;
-    }
-
-    /** Raw and live totals of one event minute. A null side means that input was not available. */
-    public record MinuteTotals(long minuteStartSeconds, long rawViews, Long liveViews) {
-    }
-
-    /**
-     * Raw and live visit totals per UTC event minute in {@code [fromSeconds, toSeconds)}: the same comparison as the
-     * documented recount, summed over postcodes. Minutes without any raw or live row are absent.
-     */
-    public List<MinuteTotals> minuteTotals(Collection<Path> rawFiles, Collection<Path> aggFiles, long fromSeconds,
-                                           long toSeconds) throws SQLException {
-        String raw = rawSource(rawFiles);
-        String live = aggSource(aggFiles);
-        String sql = "WITH archived AS (\n"
-                + "  SELECT (\"timestamp\" // 60) * 60 AS minute_s, count(*) AS raw_views FROM " + raw + "\n"
-                + "  WHERE postcode IS NOT NULL AND \"timestamp\" >= " + fromSeconds + " AND \"timestamp\" < " + toSeconds + "\n"
-                + "  GROUP BY 1),\n"
-                + "live AS (\n"
-                + "  SELECT epoch(window_start::TIMESTAMPTZ)::BIGINT AS minute_s, sum(pageviews) AS live_views FROM " + live + "\n"
-                + "  GROUP BY 1)\n"
-                + "SELECT minute_s, coalesce(raw_views, 0), live_views\n"
-                + "FROM archived FULL OUTER JOIN live USING (minute_s)\n"
-                + "WHERE minute_s >= " + fromSeconds + " AND minute_s < " + toSeconds + "\n"
-                + "ORDER BY minute_s";
-        List<MinuteTotals> rows = new ArrayList<>();
-        try (Statement s = conn.createStatement(); ResultSet r = s.executeQuery(sql)) {
-            while (r.next()) {
-                long live2 = r.getLong(3);
-                rows.add(new MinuteTotals(r.getLong(1), r.getLong(2), r.wasNull() ? null : live2));
+        var raw = new ArrayList<Path>();
+        for (long hour = OutputLayout.hourStart(from); hour <= now; hour += HOUR_MS) {
+            String key = OutputLayout.rawHourKey(hour);
+            var object = store.get(key);
+            if (object.isPresent()) {
+                raw.add(download(key, object.get().body()));
             }
         }
-        return rows;
-    }
-
-    /** Live pageviews per postcode summed over the given minute files, largest first. */
-    public List<Row> topPostcodes(Collection<Path> aggFiles, int limit) throws SQLException {
-        if (aggFiles.isEmpty()) {
-            return List.of();
+        var counts = compare(raw, live.values(), from, until);
+        var minutes = new ArrayList<Minute>();
+        for (long minute = from; minute < until; minute += MINUTE_MS) {
+            minutes.add(new Minute(minute, live.containsKey(minute), counts.getOrDefault(minute, List.of())));
         }
-        String sql = "SELECT postcode, sum(pageviews) AS views FROM " + aggSource(aggFiles)
-                + " GROUP BY postcode ORDER BY views DESC, postcode LIMIT " + limit;
-        List<Row> rows = new ArrayList<>();
-        try (Statement s = conn.createStatement(); ResultSet r = s.executeQuery(sql)) {
-            while (r.next()) {
-                rows.add(new Row(r.getString(1), 0, r.getLong(2)));
-            }
+        return minutes;
+    }
+
+    /** Recount the exact bytes the startup verifier has just checked. */
+    List<Row> compareProbe(Map<String, byte[]> raw, byte[] live, long minute) throws IOException, SQLException {
+        var paths = new ArrayList<Path>();
+        for (var file : raw.entrySet()) {
+            paths.add(download(file.getKey(), file.getValue()));
         }
-        return rows;
+        Path probe = download(OutputLayout.aggMinuteKey(minute), live);
+        return compare(paths, List.of(probe), minute, minute + MINUTE_MS).getOrDefault(minute, List.of());
     }
 
-    private static String rawSource(Collection<Path> rawFiles) {
-        return rawFiles.isEmpty()
-                ? "(SELECT NULL::VARCHAR AS postcode, NULL::BIGINT AS user_id, NULL::BIGINT AS \"timestamp\" WHERE false)"
-                : "read_ndjson([" + rawFiles.stream().map(DuckChecks::quote).collect(Collectors.joining(","))
-                + "], columns=" + RAW_COLUMNS + ", ignore_errors=true)";
-    }
-
-    private static String aggSource(Collection<Path> aggFiles) {
-        return aggFiles.isEmpty()
+    private Map<Long, List<Row>> compare(Collection<Path> raw, Collection<Path> live, long from, long until)
+            throws SQLException {
+        String archived = raw.isEmpty()
+                ? "(SELECT NULL::VARCHAR AS postcode, NULL::BIGINT AS \"timestamp\" WHERE false)"
+                : "read_ndjson(" + paths(raw) + ", columns={postcode:'VARCHAR', timestamp:'BIGINT'}, ignore_errors=true)";
+        String published = live.isEmpty()
                 ? "(SELECT NULL::VARCHAR AS postcode, NULL::VARCHAR AS window_start, NULL::BIGINT AS pageviews WHERE false)"
-                : "read_ndjson([" + aggFiles.stream().map(DuckChecks::quote).collect(Collectors.joining(","))
-                + "], columns=" + AGG_COLUMNS + ")";
-    }
+                : "read_ndjson(" + paths(live) + ", columns={postcode:'VARCHAR', window_start:'VARCHAR', pageviews:'BIGINT'})";
 
-    /** Number of lines in the minute file, and whether every row has the three expected fields. */
-    public long aggRowCount(Path aggFile) throws SQLException {
-        try (Statement s = conn.createStatement(); ResultSet r = s.executeQuery(
-                "SELECT count(*) FROM read_ndjson(" + quote(aggFile) + ", columns=" + AGG_COLUMNS + ") "
-                        + "WHERE postcode IS NOT NULL AND window_start IS NOT NULL AND pageviews > 0")) {
-            r.next();
-            return r.getLong(1);
-        }
-    }
+        String sql = """
+                WITH archived AS (
+                    SELECT ("timestamp" // 60) * 60000 AS minute_ms, postcode, count(*) AS raw_views
+                    FROM %s
+                    WHERE "timestamp" >= %d AND "timestamp" < %d AND postcode IS NOT NULL
+                    GROUP BY minute_ms, postcode
+                ), live AS (
+                    SELECT epoch_ms(window_start::TIMESTAMPTZ) AS minute_ms, postcode, sum(pageviews) AS live_views
+                    FROM %s
+                    GROUP BY minute_ms, postcode
+                )
+                SELECT minute_ms, postcode, coalesce(raw_views, 0), coalesce(live_views, 0)
+                FROM archived FULL OUTER JOIN live USING (minute_ms, postcode)
+                ORDER BY minute_ms, postcode
+                """.formatted(archived, from / 1000, until / 1000, published);
 
-    public static Path download(byte[] body, Path dir, String key) throws IOException {
-        Path p = dir.resolve(key.replace('/', '_'));
-        Files.write(p, body);
-        return p;
-    }
-
-    /** Each recount owns one flat temporary directory, including when a query fails. */
-    public static void deleteDownloads(Path dir) throws IOException {
-        try (var files = Files.newDirectoryStream(dir)) {
-            for (Path file : files) {
-                Files.deleteIfExists(file);
+        var counts = new HashMap<Long, List<Row>>();
+        try (var connection = DriverManager.getConnection("jdbc:duckdb:");
+             var statement = connection.createStatement()) {
+            statement.execute("SET TimeZone = 'UTC'");
+            statement.execute("SET autoinstall_known_extensions = false");
+            statement.execute("SET autoload_known_extensions = false");
+            statement.execute("SET temp_directory = " + quote(directory.resolve("spill")));
+            try (var result = statement.executeQuery(sql)) {
+                while (result.next()) {
+                    var row = new Row(result.getString(2), result.getLong(3), result.getLong(4));
+                    counts.computeIfAbsent(result.getLong(1), ignored -> new ArrayList<>()).add(row);
+                }
             }
         }
-        Files.deleteIfExists(dir);
+        return counts;
     }
 
-    private static String quote(Path p) {
-        return "'" + p.toAbsolutePath().toString().replace("'", "''") + "'";
+    private Path download(String key, byte[] body) throws IOException {
+        return Files.write(directory.resolve(key.replace('/', '_')), body);
+    }
+
+    private static String paths(Collection<Path> files) {
+        return files.stream().map(DuckChecks::quote).collect(Collectors.joining(", ", "[", "]"));
+    }
+
+    private static String quote(Path file) {
+        return "'" + file.toAbsolutePath().toString().replace("'", "''") + "'";
     }
 
     @Override
-    public void close() throws SQLException {
-        conn.close();
+    public void close() throws IOException {
+        try (var files = Files.walk(directory)) {
+            for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(file);
+            }
+        }
     }
 }

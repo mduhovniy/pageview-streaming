@@ -1,6 +1,7 @@
 package io.pageview.common.flink;
 
 import io.pageview.common.PageviewContract;
+import io.pageview.common.flink.PageviewEnvelope.Kind;
 import io.pageview.common.stream.SourcePosition;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
@@ -25,20 +26,17 @@ public class KafkaEnvelopeDeserializer implements KafkaRecordDeserializationSche
     public static PageviewEnvelope toEnvelope(ConsumerRecord<byte[], byte[]> record) {
         String eventId = headerString(record, PageviewContract.HEADER_EVENT_ID);
         String recordType = headerString(record, PageviewContract.HEADER_RECORD_TYPE);
-        boolean progress = PageviewContract.RECORD_TYPE_PROGRESS.equals(recordType);
+        Kind kind = Kind.VISIT;
+        if (PageviewContract.RECORD_TYPE_PROGRESS.equals(recordType)) {
+            kind = Kind.PROGRESS;
+            eventId = null;
+        } else if (recordType != null) {
+            kind = Kind.UNKNOWN;
+        }
+        var position = SourcePosition.kafka(record.topic(), record.partition(), record.offset());
+        boolean trusted = record.timestampType() == TimestampType.LOG_APPEND_TIME;
         byte[] value = record.value() == null ? new byte[0] : record.value();
-        PageviewEnvelope e = new PageviewEnvelope(
-                SourcePosition.kafkaStream(record.topic(), record.partition()),
-                Long.toString(record.offset()),
-                record.timestamp(),
-                record.timestampType() == TimestampType.LOG_APPEND_TIME,
-                progress ? null : eventId,
-                !progress && PageviewContract.isUuid(eventId),
-                progress,
-                value);
-        // Any other record type is a contract violation. It is still treated as a business delivery.
-        e.metadataInvalid = recordType != null && !progress;
-        return e;
+        return new PageviewEnvelope(position, record.timestamp(), trusted, eventId, kind, value);
     }
 
     static String headerString(ConsumerRecord<byte[], byte[]> record, String name) {

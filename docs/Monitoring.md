@@ -1,6 +1,6 @@
 # Monitor counts and test alerts
 
-Start with the [local deployment](Local-Deployment.md). Use live metrics to see what the jobs are doing and DuckDB to check what actually reached S3. A minute file is final once published. Its raw recount can still change as delayed visits arrive.
+Start with the [local deployment](Deployment-Local.md). Use live metrics to see what the jobs are doing and DuckDB to check what actually reached S3. A minute file is final once published. Its raw recount can still change as delayed visits arrive.
 
 ## Local dashboards
 
@@ -24,7 +24,9 @@ docker compose logs --tail=30 watch
 
 `verify` reads the startup minute from the generator's `ProbeMinute` gauge in Prometheus. It checks the exact raw payloads and sorted minute file in LocalStack and runs a DuckDB recount. The dashboard reports this minute separately under `probe` in `/snapshot` while it is in the lookback window. It excludes the probe from normal traffic totals and postcode rankings. Grafana's counters include the probe.
 
-The `watch` service runs every 15 seconds. It recounts recently closed minutes for Prometheus. It also builds the snapshot from the minute objects of the last ten minutes, the raw arrival hours that can hold their visits, Flink REST job states and Prometheus counters. It publishes the snapshot to `monitor/latest.json` (ETag-guarded, never older than the visible one). It serves `GET /` and `GET /snapshot` and rejects every other path, method and query string.
+Every 15 seconds, `watch` downloads recent minute files and the raw arrival hours that can contain those visits. [One DuckDB query](../pageview-monitoring/src/main/java/io/pageview/monitoring/DuckChecks.java) compares the two by event minute and postcode. The dashboard includes the last ten complete minutes by default. The Prometheus checks wait one extra minute for the raw archive to refresh.
+
+The watcher adds job states from Flink and counters from Prometheus, then writes `monitor/latest.json`. An ETag check prevents an older result from overwriting a newer one. The dashboard serves only `GET /` and `GET /snapshot` without query strings.
 
 Snapshot states: `ok`, `idle` (no traffic, jobs running), `degraded` (a job is not running, or a populated minute is missing 30 s after its cutoff), `stale` (no minute published for three minutes while traffic exists) and `unknown` (storage could not be read). A value that could not be read is `null` and shown as unknown, never as zero. Published minutes stay `provisional` until delayed visits can no longer change their raw recount: cutoff plus `LATE_DELAY_MINUTES` plus one minute.
 
@@ -62,7 +64,7 @@ The local watcher rebuilds the snapshot every 15 seconds. The page fetches it ev
 
 ## Recount downloaded files
 
-Use the [local export](Local-Deployment.md#inspect-the-local-s3-objects), change into the printed directory containing `raw/` and `agg/`, then run `duckdb :memory:`. Paste this [DuckDB JSON query](https://duckdb.org/docs/2.0/data/json/loading_json.html) to compare all **published** event minutes in UTC. It includes a postcode found on only one side of a published minute. It intentionally excludes an open minute or a whole missing minute, which requires a separate publication check.
+Use the [local export](Deployment-Local.md#inspect-the-local-s3-objects), change into the printed directory containing `raw/` and `agg/`, then run `duckdb :memory:`. Paste this [DuckDB JSON query](https://duckdb.org/docs/2.0/data/json/loading_json.html) to compare all **published** event minutes in UTC. It includes a postcode found on only one side of a published minute. It intentionally excludes an open minute or a whole missing minute, which requires a separate publication check.
 
 ```sql
 SET TimeZone = 'UTC';
@@ -88,7 +90,7 @@ WHERE minute_utc IN (SELECT minute_utc FROM live)
 ORDER BY minute_utc, postcode;
 ```
 
-For the [startup minute](Local-Deployment.md#verify-the-startup-minute), use the UTC time printed by `verify`. Six deliveries include one duplicate and one late visit. Expect **five raw visits, four live visits and a gap of one** across all districts. The district names depend on `SEED`.
+For the [startup minute](Deployment-Local.md#verify-the-startup-minute), use the UTC time printed by `verify`. Six deliveries include one duplicate and one late visit. Expect **five raw visits, four live visits and a gap of one** across all districts. The district names depend on `SEED`.
 
 For regular traffic, a positive difference can include late visits and rejected business data with readable fields. A negative difference can indicate raw publication lag. Recheck after refresh, then investigate a persistent deficit per postcode. SQL recounts parseable rows. The payloads alone cannot tell you the arrival time or which delivery was a duplicate.
 
@@ -101,7 +103,7 @@ ALERT_PROFILE=demo docker compose up -d grafana
 docker compose run --rm admin stop agg && sleep 75 && docker compose run --rm admin submit agg
 ```
 
-Watch **Alerting** in Grafana during the stop and after catch-up. The demo profile shortens the rate window to one minute with at least five deliveries. Restore the default with `ALERT_PROFILE=default docker compose up -d grafana`.
+Watch **Alerting** in Grafana during the stop and after catch-up. Both profiles use [the same rules](../pageview-monitoring/grafana/alerting/alerts.yaml). The [startup script](../pageview-monitoring/grafana/alerting/start.sh) sets the rate window and minimum number of deliveries. The demo uses five deliveries in one minute. Restore the default of 50 deliveries in five minutes with `ALERT_PROFILE=default docker compose up -d grafana`.
 
 Alerts (Grafana, provisioned): duplicate and late rate above 5% (at least 50 deliveries in 5 min), three or
 more invalid records or producer send failures, a job not running, checkpoint failures, repeated restarts,
@@ -123,10 +125,10 @@ backwards broker clock if it rises. The rate covers five minutes and can swing w
 
 ## Shared dashboard in AWS
 
-After [deployment](AWS-Deployment.md#deploy), check the two links in the run summary. The dashboard shows the top ten and minute table. The JSON snapshot exposes `generated_at`, `jobs`, `probe`, `totals` and `top_districts`. For a fresh generator allow the late startup visit and the next CloudWatch sample to arrive before checking for 5 raw and 4 live. A restored generator can resume beyond the startup minute.
+After [deployment](Deployment-AWS.md#deploy), select `eu-west-1` in AWS and open **API Gateway → APIs → pv-eu1-dashboard → Stages → `$default`**. Use the invoke URL for the dashboard or append `/snapshot` for the JSON. The workflow keeps the URL out of its public summary. The dashboard shows the top ten and minute table. The JSON snapshot exposes `generated_at`, `jobs`, `probe`, `totals` and `top_districts`. For a fresh generator allow the late startup visit and the next CloudWatch sample to arrive before checking for 5 raw and 4 live. A restored generator can resume beyond the startup minute.
 
-The page fetches `GET /snapshot` every 15 seconds. The monitor runs the same DuckDB queries on S3 notifications for `raw/` and `agg/`, plus a one-minute schedule. It writes `monitor/latest.json` outside the trigger prefixes. Check the sample time if the page appears behind.
+The page fetches `GET /snapshot` every 15 seconds. The monitor runs the same DuckDB query on S3 notifications for `raw/` and `agg/`, plus a one-minute schedule. It writes `monitor/latest.json` outside the trigger prefixes. Check the sample time if the page appears behind.
 
 The monitor and the read-only dashboard use the same Java 17 Lambda package with different IAM roles. The build includes only the Linux ARM64 DuckDB native library and checks the [unpacked size limit](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) before deployment. Grafana, Prometheus and Mailpit run locally.
 
-CloudWatch sends seven alarms to the confirmed SNS topic. They cover each of the three applications, monitor errors, missing monitor invocations, overdue minutes and Kinesis iterator age. A deliberate stop can trigger a job alarm after two minutes of missing uptime. Stopping all three jobs leaves the scheduled monitor and API active until destroy. Follow the [stop and restore drill](AWS-Deployment.md#stop-and-restore-one-job) and check the next stored minute after recovery.
+CloudWatch sends seven alarms to the confirmed SNS topic. They cover each of the three applications, monitor errors, missing monitor invocations, overdue minutes and Kinesis iterator age. A deliberate stop can trigger a job alarm after two minutes of missing uptime. Stopping all three jobs leaves the scheduled monitor and API active until destroy. Follow the [stop and restore drill](Deployment-AWS.md#stop-and-restore-one-job) and check the next stored minute after recovery.

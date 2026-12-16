@@ -4,7 +4,7 @@ Use Docker with Compose v2 or later. Allow about four CPUs and 8 GB of memory fo
 
 ## Start and verify
 
-In IntelliJ, paste this block into the Terminal at the repository root. The first run downloads images and builds the project. Each `&&` runs the next command only if the previous one succeeded.
+Run these commands from the repository root. The first run downloads the images and builds the project.
 
 ```bash
 docker compose up --build -d --wait &&
@@ -59,7 +59,16 @@ docker compose -p "$project" down -v
 
 The generator schedules each visit two checkpoint intervals ahead. With ten-second checkpoints, allow about 20 seconds for the first scheduled delivery plus up to 80 seconds for the startup check before regular traffic begins. Heartbeats continue during warm-up. A checkpoint stores each planned timestamp before delivery, so restoring that checkpoint reproduces the same bytes and ID.
 
-The generator job reads `TPS` (whole visits per second, 1 to 50, default 1), `LATE_PERCENT` (default 0.1), `LATE_DELAY_MINUTES` (whole minutes, 1 to 30, default 2), `DUPLICATE_PERCENT` (default 0.1) and `SEED` (default 1). Percentages are 0 to 100 with at most three decimals. Held-back visits wait in checkpointed state and keep their event time. Duplicates repeat the same `event_id` and bytes. Each of 269 districts has a stable, synthetic two-part postcode, such as `EH4 3YE`. A few codes attract more visits, giving the dashboard a clear leader. Invalid combinations, for example over 20,000 expected delayed deliveries including duplicates, stop the job before it is submitted. `GRACE_SECONDS=5` is the aggregation wait.
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `TPS` | 1 | Generate 1 to 50 whole visits per second. |
+| `LATE_PERCENT` | 0.1 | Hold back this percentage of visits, keeping their original timestamps. |
+| `LATE_DELAY_MINUTES` | 2 | Keep delayed visits in checkpointed state for 1 to 30 whole minutes. |
+| `DUPLICATE_PERCENT` | 0.1 | Repeat this percentage of visits with the same `event_id` and bytes. |
+| `SEED` | 1 | Choose a repeatable mix of visitors and postcodes. |
+| `GRACE_SECONDS` | 5 | Allow this many seconds after the minute ends before closing the count. |
+
+Percentages range from 0 to 100 with up to three decimal places. At the default rate, about one visit in a thousand is delayed. The generator rejects settings that would hold more than 20,000 deliveries on average, including duplicates. Some of the [269 synthetic postcodes](../pageview-common/src/main/resources/io/pageview/common/traffic/postcodes.txt) are more popular than others so you can see a leader on the dashboard.
 
 Traffic settings are read at submission, so stop the generator with a savepoint and resubmit it with new values. Its sequence and pending visits resume from the savepoint.
 
@@ -146,4 +155,4 @@ docker compose run --rm --no-deps -T it
 
 CI uses the Maven container pinned in `compose.yaml` to build the project and run the unit tests, including the Flink operator and pipeline tests. The build targets Java 17 and runs independently of the local stack and AWS.
 
-Run `docker compose run --rm verify` against a running stack for the startup check. See [monitoring](Monitoring.md) for SQL and alert examples, or [AWS deployment](AWS-Deployment.md) for the managed stack.
+Run `docker compose run --rm verify` against a running stack for the startup check. See [monitoring](Monitoring.md) for SQL and alert examples, or [AWS deployment](Deployment-AWS.md) for the managed stack.

@@ -63,6 +63,7 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
     private transient Counter seeded;
     private transient Counter alreadyArchived;
     private transient Counter closedHourAppends;
+    private transient boolean warned;
     private transient volatile long dirtySinceMirror;
     private transient volatile long lastPublishMillis;
 
@@ -100,7 +101,10 @@ public class RawHourWriter extends KeyedProcessFunction<Integer, PageviewEnvelop
     public void processElement(PageviewEnvelope event, Context ctx, Collector<String> out) throws Exception {
         if (containsLineBreak(event.value())) {
             multiline.inc();
-            LOG.warn("skipped position={} reason=multiline_value", event.position());
+            if (!warned) {
+                warned = true;
+                LOG.warn("skipped position={} reason=multiline_value", event.position());
+            }
             return;
         }
         SourcePosition position = event.position();

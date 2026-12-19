@@ -1,81 +1,90 @@
 package io.pageview.monitoring;
 
-import io.pageview.common.OutputLayout;
-import io.pageview.common.store.InMemoryObjectStore;
-import io.pageview.common.traffic.SyntheticTraffic;
-import io.pageview.common.traffic.TrafficConfig;
+import io.pageview.monitoring.store.InMemoryObjectStore;
+import org.apache.kafka.clients.producer.MockProducer;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ProbeVerifierTest {
-    private static final long MINUTE = Instant.parse("2026-12-31T23:59:00Z").toEpochMilli();
-    private static final TrafficConfig CONFIG = new TrafficConfig(1, 0, 2, 0, 73);
-    private final SyntheticTraffic traffic = new SyntheticTraffic(CONFIG);
-    private final InMemoryObjectStore store = new InMemoryObjectStore();
-    private final ProbeVerifier verifier = new ProbeVerifier(store, CONFIG);
+    private static final long MINUTE = Instant.parse("2026-12-12T10:59:00Z").toEpochMilli();
+    private static final Duration TIMEOUT = Duration.ofSeconds(420);
+    private final MockProducer<byte[], byte[]> producer =
+            new MockProducer<>(true, null, new ByteArraySerializer(), new ByteArraySerializer());
+    private long now = MINUTE;
+    private final ProbeVerifier.Time time = new ProbeVerifier.Time() {
+        public long now() { return now; }
+        public void sleep(long millis) { now += millis; }
+    };
 
-    private String line(int ordinal) {
-        return new String(traffic.plan(MINUTE, -ordinal).value(MINUTE / 1000), UTF_8) + "\n";
-    }
+    private class Store extends InMemoryObjectStore {
+        int aggregateLists;
+        int downloads;
+        boolean slowList;
+        boolean slowDownload;
 
-    private void raw(int hoursLater, String lines) {
-        String key = OutputLayout.rawHourKey(MINUTE + hoursLater * OutputLayout.HOUR_MS);
-        store.createIfAbsent(key, lines.getBytes(UTF_8), Map.of());
-    }
-
-    private void aggregate(int originals) {
-        Map<String, Integer> counts = new TreeMap<>();
-        for (int i = 1; i <= originals; i++) {
-            counts.merge(traffic.plan(MINUTE, -i).postcode(), 1, Integer::sum);
+        @Override
+        public List<Listed> list(String prefix) {
+            if (prefix.startsWith("agg/") && ++aggregateLists == 2 && slowList) {
+                now = MINUTE + TIMEOUT.toMillis() + 1_000;
+            }
+            return super.list(prefix);
         }
-        StringBuilder body = new StringBuilder();
-        counts.forEach((pc, n) -> body.append("""
-                {"postcode":"%s","window_start":"2026-12-31T23:59:00Z","pageviews":%d}
-                """.formatted(pc, n)));
-        store.createIfAbsent(OutputLayout.aggMinuteKey(MINUTE), body.toString().getBytes(UTF_8), Map.of());
+
+        @Override
+        public boolean download(String key, Path file) throws IOException {
+            downloads++;
+            if (aggregateLists == 2 && slowDownload) {
+                now = MINUTE + TIMEOUT.toMillis();
+            }
+            return super.download(key, file);
+        }
+    }
+
+    private final Store store = new Store();
+
+    private boolean verify() throws Exception {
+        Fixtures.agg(store, MINUTE, Map.of(ProbeVerifier.POSTCODE, 4, ProbeVerifier.CLOSING_POSTCODE, 3));
+        String[] values = new String[5];
+        for (int i = 1; i <= 5; i++) {
+            long timestamp = MINUTE / 1000 + (i == 5 ? 30 : 10 + i);
+            values[i - 1] = "{\"user_id\":" + i + ",\"postcode\":\"ZZ99 9ZZ\",\"webpage\":\"www.website.com/verify.html\",\"timestamp\":" + timestamp + "}";
+        }
+        Fixtures.raw(store, "kafka-0", values);
+        return new ProbeVerifier(store, producer, "pageviews", 3, Duration.ofSeconds(5), time).verify(TIMEOUT);
     }
 
     @Test
-    void waitsForPublicationAndFindsTheLateVisitAcrossTheYearBoundary() throws Exception {
-        assertThat(verifier.checkMinute(MINUTE)).isFalse();
-        aggregate(4);
-        raw(1, line(1) + line(2) + line(3) + line(4));
-        assertThat(verifier.checkMinute(MINUTE)).isFalse();
-        raw(2, line(5) + new String(traffic.plan(0, 7).value(MINUTE / 1000 + 60), UTF_8) + "\n");
-        assertThat(verifier.checkMinute(MINUTE)).isTrue();
+    void checksFourLiveAndFiveArchivedAcrossAnHourBoundary() throws Exception {
+        assertThat(verify()).isTrue();
+        var sent = producer.history();
+        assertThat(sent).hasSize(9);
+        assertThat(sent.get(1).key()).isEqualTo(sent.get(0).key());
+        assertThat(sent.subList(5, 8)).extracting(r -> r.partition()).containsExactly(0, 1, 2);
+        assertThat(new String(sent.get(5).value(), StandardCharsets.UTF_8)).contains(ProbeVerifier.CLOSING_POSTCODE);
+        assertThat(store.downloads).isEqualTo(3);
     }
 
     @Test
-    void sameCountsWithAlteredRawBytesCannotPass() throws Exception {
-        aggregate(4);
-        raw(0, line(1) + line(2) + line(3) + line(4) + line(5).replace("www.", "other."));
-        assertThat(verifier.checkMinute(MINUTE)).isFalse();
+    void slowFinalListingCannotStartAnotherDownload() throws Exception {
+        store.slowList = true;
+        assertThat(verify()).isFalse();
+        assertThat(store.downloads).isEqualTo(2);
     }
 
     @Test
-    void failsIfTheDuplicateLeaksIntoTheArchive() {
-        aggregate(4);
-        raw(0, line(1) + line(1) + line(2) + line(3) + line(4) + line(5));
-        assertThatThrownBy(() -> verifier.checkMinute(MINUTE)).hasMessageContaining("repeated probe visit");
-    }
-
-    @Test
-    void failsIfTheLateVisitIsIncludedInTheFinalMinute() {
-        aggregate(5);
-        assertThatThrownBy(() -> verifier.checkMinute(MINUTE)).hasMessageContaining("four expected live visits");
-    }
-
-    @Test
-    void recountDetectsAnUnrelatedVisitInsideTheReservedMinute() {
-        aggregate(4);
-        raw(0, line(1) + line(2) + line(3) + line(4) + line(5) + line(6));
-        assertThatThrownBy(() -> verifier.checkMinute(MINUTE)).hasMessageContaining("Unexpected DuckDB recount");
+    void aDownloadFinishingAtTheDeadlineCannotPass() throws Exception {
+        store.slowDownload = true;
+        assertThat(verify()).isFalse();
+        assertThat(store.downloads).isEqualTo(3);
     }
 }

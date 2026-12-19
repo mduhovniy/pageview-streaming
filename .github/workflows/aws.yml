@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       tps:
-        description: Visits per second (1–1000)
+        description: Visits per second (1–3000)
         type: string
         default: "1"
       late_percent:

@@ -50,8 +50,7 @@ groups:
               refId: A
               instant: true
               expr: >-
-                (clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name="pageview_postcode_agg_stream"}[@window@]))
-                - sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name="pageview_postcode_agg_stream"}[@window@])), 0)
+                (sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name="pageview_postcode_agg_stream"}[@window@]))
                 / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[@window@])), 1)
                 > 0.05)
                 and (sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name="pageview_postcode_agg_stream"}[@window@])) >= @minimum@)
@@ -61,29 +60,9 @@ groups:
         for: 0s
         labels: {severity: warning}
         annotations:
-          summary: "More than 5% of business deliveries missed minuteEnd + grace. Consider a longer GRACE_SECONDS."
+          summary: "More than 5% of business deliveries reached a minute that had already closed. Consider a longer GRACE_SECONDS."
           observed: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ else }}Unknown{{ end }} late in @window@ (limit 5%).'
           action: 'Compare the generator delay with the grace period.'
-      - uid: pv-closed-on-time
-        title: On-time visits reached a closed minute
-        condition: C
-        data:
-          - refId: A
-            relativeTimeRange: {from: 600, to: 0}
-            datasourceUid: prometheus
-            model:
-              refId: A
-              instant: true
-              expr: 'sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name="pageview_postcode_agg_stream"}[@window@])) > 0'
-          - *positive
-        noDataState: OK
-        execErrState: Error
-        for: 0s
-        labels: {severity: warning}
-        annotations:
-          summary: "Check for an offset reset, replay or backwards arrival clock before changing the grace period."
-          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} visits in @window@.'
-          action: 'Check consumer offsets and the broker clock.'
       - uid: pv-invalid
         title: Invalid records
         condition: C
@@ -94,7 +73,8 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'increase(flink_taskmanager_job_task_operator_invalid_records{job_name="pageview_postcode_agg_stream"}[@window@]) >= 3'
+              # Summed over the source subtasks: one invalid record on each of three counts as three.
+              expr: 'sum by (job_name) (increase(flink_taskmanager_job_task_operator_deserializer_invalid_records{job_name="pageview_postcode_agg_stream"}[@window@])) >= 3'
           - *positive
         noDataState: OK
         execErrState: Error
@@ -248,7 +228,7 @@ groups:
           observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} records behind (limit 100 for 2 minutes).'
           action: 'Compare consumer throughput with the generator rate.'
       - uid: pv-raw-freshness
-        title: Raw data unpublished for 45 s
+        title: Raw records uncommitted for 180 s
         condition: C
         data:
           - refId: A
@@ -257,18 +237,27 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'flink_taskmanager_job_task_operator_raw_unpublished_age_ms{job_name="pageview_raw_stream"} > 45000'
+              # The raw job reports how long its oldest received record has waited for the commit that makes its
+              # part visible: zero while idle, about one checkpoint (60 s) under traffic. It keeps growing when a
+              # fresh job never commits, before any part exists for the watcher to list. The second branch
+              # catches committed parts that do not reach the bucket. It needs input in every 15 s step of the
+              # last three minutes, so the first visit after a quiet period does not fire on the old part's age:
+              # by then a commit is due within one checkpoint.
+              expr: >-
+                max(flink_taskmanager_job_task_operator_raw_uncommitted_age_ms{job_name="pageview_raw_stream"}) / 1000 > 180
+                or (max(watch_newest_raw_part_age_seconds) > 180
+                and on() min_over_time((sum(rate(flink_taskmanager_job_task_operator_raw_records_archived{job_name="pageview_raw_stream"}[1m])) or vector(0))[3m:15s]) > 0)
           - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: warning}
         annotations:
-          summary: "Changed raw data has waited more than 45 s for its snapshot."
-          observed: 'Oldest pending write is {{ with $values.A }}{{ printf "%.0f" .Value }} ms{{ else }}unknown{{ end }} old.'
-          action: 'Check raw job checkpoints and S3 writes.'
-      - uid: pv-minute-freshness
-        title: Minute pending 30 s after cutoff
+          summary: "The raw job receives visits but has committed no Parquet part with them for 180 s."
+          observed: '{{ with $values.A }}{{ printf "%.0f" .Value }} s{{ else }}Unknown{{ end }} without a commit.'
+          action: 'Check raw job checkpoints and S3 multipart uploads.'
+      - uid: pv-minute-overdue
+        title: Minute close overdue by 120 s
         condition: C
         data:
           - refId: A
@@ -277,18 +266,22 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'flink_taskmanager_job_task_operator_pending_minute_overdue_ms{job_name="pageview_postcode_agg_stream"} > 30000'
+              # Time since the oldest open minute with visits ended, minus grace: near zero for any healthy grace,
+              # growing from the first visit when no minute ever closes. Idle inputs close nothing on purpose.
+              expr: >-
+                max by (job_name) (flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream"}) > 120000
+                and on() sum(increase(flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream"}[2m])) > 0
           - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: warning}
         annotations:
-          summary: "A populated minute is still unpublished 30 s after minuteEnd + grace. Stream time may have stalled."
-          observed: 'The minute is {{ with $values.A }}{{ printf "%.0f" .Value }} ms{{ else }}unknown{{ end }} past its deadline.'
-          action: 'Check generator progress and aggregation checkpoints.'
-      - uid: pv-publish-conflict
-        title: Minute object conflict
+          summary: "Visits keep arriving but a minute is still open more than 120 s after its end plus grace. The watermark has stalled."
+          observed: 'Closing is {{ with $values.A }}{{ printf "%.0f" .Value }} ms{{ else }}unknown{{ end }} overdue.'
+          action: 'Check for one partition without traffic, clock skew in payload timestamps and aggregation checkpoints.'
+      - uid: pv-minute-conflict
+        title: Two results for one minute
         condition: C
         data:
           - refId: A
@@ -297,16 +290,16 @@ groups:
             model:
               refId: A
               instant: true
-              expr: 'increase(flink_taskmanager_job_task_operator_minute_publish_conflicts{job_name="pageview_postcode_agg_stream"}[@window@]) > 0'
+              expr: 'watch_conflict_minutes > 0'
           - *positive
         noDataState: OK
         execErrState: Error
         for: 0s
         labels: {severity: critical}
         annotations:
-          summary: "A replay produced different counts for an existing minute. The original object was kept for diagnosis."
-          observed: '{{ with $values.A }}{{ printf "%.1f" .Value }}{{ else }}Unknown{{ end }} conflicting writes in @window@.'
-          action: 'Compare the original minute with the replay before retrying.'
+          summary: "More than one complete aggregate part exists for a minute in the lookback."
+          observed: '{{ with $values.A }}{{ printf "%.0f" .Value }}{{ else }}Unknown{{ end }} conflicting minutes.'
+          action: 'Compare the parts under that minute prefix and check for a restore from an older checkpoint.'
 contactPoints:
   - orgId: 1
     name: local-mailpit

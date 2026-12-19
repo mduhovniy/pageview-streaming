@@ -1,0 +1,186 @@
+# promtool unit tests for the Grafana alert queries, run by check-rules.sh against the converted rules.
+# Samples every 15 s; rules are evaluated every 10 s as in Grafana, so each check reads the latest sample before
+# its evaluation time.
+rule_files: [rules.yaml]
+evaluation_interval: 10s
+tests:
+  # One invalid record on each of three source subtasks reaches the threshold of three.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_deserializer_invalid_records{job_name="pageview_postcode_agg_stream",subtask_index="0"}'
+        values: '0x12 1x12'
+      - series: 'flink_taskmanager_job_task_operator_deserializer_invalid_records{job_name="pageview_postcode_agg_stream",subtask_index="1"}'
+        values: '0x12 1x12'
+      - series: 'flink_taskmanager_job_task_operator_deserializer_invalid_records{job_name="pageview_postcode_agg_stream",subtask_index="2"}'
+        values: '0x12 1x12'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: pv-invalid
+        exp_alerts:
+          - exp_labels: {job_name: pageview_postcode_agg_stream}
+  # Two invalid records stay below it.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_deserializer_invalid_records{job_name="pageview_postcode_agg_stream",subtask_index="0"}'
+        values: '0x12 1x12'
+      - series: 'flink_taskmanager_job_task_operator_deserializer_invalid_records{job_name="pageview_postcode_agg_stream",subtask_index="1"}'
+        values: '0x12 1x12'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: pv-invalid
+        exp_alerts: []
+  # Five quiet minutes, then visits resume: the newest part is 310 s old when the first visit arrives, and the
+  # next part is listed 60 s later. Not a stall.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_raw_records_archived{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1000 1750 2500 3250 4000 4750 5500 6250 7000 7750 8500 9250 10000 10750 11500 12250 13000'
+      - series: 'flink_taskmanager_job_task_operator_raw_uncommitted_age_ms{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000'
+      - series: 'watch_newest_raw_part_age_seconds{job="duckdb-watch"}'
+        values: '10 25 40 55 70 85 100 115 130 145 160 175 190 205 220 235 250 265 280 295 310 325 340 355 370 15 30 45 60 15 30 45 60 15 30 45 60'
+    alert_rule_test:
+      - eval_time: 5m15s
+        alertname: pv-raw-freshness
+        exp_alerts: []
+      - eval_time: 5m30s
+        alertname: pv-raw-freshness
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: pv-raw-freshness
+        exp_alerts: []
+      - eval_time: 6m15s
+        alertname: pv-raw-freshness
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: pv-raw-freshness
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: pv-raw-freshness
+        exp_alerts: []
+  # Visits keep arriving and commits complete, but no new part is listed after 2m45s: fires once the newest part
+  # is older than 180 s.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_raw_records_archived{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '0 750 1500 2250 3000 3750 4500 5250 6000 6750 7500 8250 9000 9750 10500 11250 12000 12750 13500 14250 15000 15750 16500 17250 18000 18750 19500 20250 21000 21750 22500 23250 24000 24750 25500 26250 27000 27750 28500 29250 30000'
+      - series: 'flink_taskmanager_job_task_operator_raw_uncommitted_age_ms{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000 30000 45000 60000 15000'
+      - series: 'watch_newest_raw_part_age_seconds{job="duckdb-watch"}'
+        values: '15 30 45 60 15 30 45 60 15 30 45 60 75 90 105 120 135 150 165 180 195 210 225 240 255 270 285 300 315 330 345 360 375 390 405 420 435 450 465 480 495'
+    alert_rule_test:
+      - eval_time: 4m45s
+        alertname: pv-raw-freshness
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: pv-raw-freshness
+        exp_alerts:
+          - exp_labels: {}
+  # A fresh job receives visits but its first commit never happens: no part exists, the watcher gauge is NaN,
+  # and the raw job's uncommitted age fires the rule after 180 s.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_raw_records_archived{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '0+750x20'
+      - series: 'flink_taskmanager_job_task_operator_raw_uncommitted_age_ms{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '0+15000x20'
+      - series: 'watch_newest_raw_part_age_seconds{job="duckdb-watch"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+    alert_rule_test:
+      - eval_time: 3m10s
+        alertname: pv-raw-freshness
+        exp_alerts: []
+      - eval_time: 3m20s
+        alertname: pv-raw-freshness
+        exp_alerts:
+          - exp_labels: {}
+  # A fresh job with no visits stays quiet.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_raw_records_archived{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '0x40'
+      - series: 'flink_taskmanager_job_task_operator_raw_uncommitted_age_ms{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '0x40'
+      - series: 'watch_newest_raw_part_age_seconds{job="duckdb-watch"}'
+        values: 'NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN NaN'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: pv-raw-freshness
+        exp_alerts: []
+  # Startup stall: visits arrive on every subtask but no minute ever closes. 10:00 is due at 1m05s; the rule
+  # fires once a subtask reports more than 120 s overdue.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="0"}'
+        values: '0x4 0+15000x20'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="0"}'
+        values: '0+1000x24'
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="1"}'
+        values: '0x4 0+15000x20'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="1"}'
+        values: '0+1000x24'
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="2"}'
+        values: '0x4 0+15000x20'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="2"}'
+        values: '0+1000x24'
+    alert_rule_test:
+      - eval_time: 3m15s
+        alertname: pv-minute-overdue
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: pv-minute-overdue
+        exp_alerts:
+          - exp_labels: {job_name: pageview_postcode_agg_stream}
+  # A healthy three-minute grace: each minute closes within a second of being due.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="0"}'
+        values: '0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="0"}'
+        values: '0+1000x40'
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="1"}'
+        values: '0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="1"}'
+        values: '0+1000x40'
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="2"}'
+        values: '0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0 0 200 1000 0'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="2"}'
+        values: '0+1000x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: pv-minute-overdue
+        exp_alerts: []
+  # The generator stops with a minute open: once no visit has arrived for two minutes the rule stays quiet,
+  # whatever an idle subtask last reported.
+  - interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="0"}'
+        values: '0x8 0+15000x32'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="0"}'
+        values: '0+1000x8 8000x32'
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="1"}'
+        values: '0x8 0+15000x32'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="1"}'
+        values: '0+1000x8 8000x32'
+      - series: 'flink_taskmanager_job_task_operator_minute_overdue_ms{job_name="pageview_postcode_agg_stream",subtask_index="2"}'
+        values: '0x8 0+15000x32'
+      - series: 'flink_taskmanager_job_task_operator_accepted_visits{job_name="pageview_postcode_agg_stream",subtask_index="2"}'
+        values: '0+1000x8 8000x32'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: pv-minute-overdue
+        exp_alerts: []
+
+  - name: raw process restarts after absent scrapes
+    interval: 15s
+    input_series:
+      - series: 'flink_taskmanager_job_task_operator_raw_records_archived{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '_x20 0 750 1500 2250'
+      - series: 'flink_taskmanager_job_task_operator_raw_uncommitted_age_ms{job_name="pageview_raw_stream",subtask_index="0"}'
+        values: '0x20 15000 30000 45000'
+      - series: 'watch_newest_raw_part_age_seconds{job="duckdb-watch"}'
+        values: '15+15x24'
+    alert_rule_test:
+      - eval_time: 5m40s
+        alertname: pv-raw-freshness
+        exp_alerts: []

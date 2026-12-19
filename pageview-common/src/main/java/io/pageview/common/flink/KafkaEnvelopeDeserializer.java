@@ -1,47 +1,43 @@
 package io.pageview.common.flink;
 
-import io.pageview.common.PageviewContract;
-import io.pageview.common.flink.PageviewEnvelope.Kind;
-import io.pageview.common.stream.SourcePosition;
+import org.apache.flink.api.common.serialization.DeserializationSchema;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
 import org.apache.flink.util.Collector;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.apache.kafka.common.header.Header;
-import org.apache.kafka.common.record.TimestampType;
 
 import java.nio.charset.StandardCharsets;
 
-/**
- * Kafka adapter: keeps the original value bytes and lifts the {@code event_id} and {@code record_type} headers,
- * the partition offset and the LogAppendTime into a {@link PageviewEnvelope}.
- */
+/** Kafka adapter: the record key is the event ID, the value keeps its original bytes. */
 public class KafkaEnvelopeDeserializer implements KafkaRecordDeserializationSchema<PageviewEnvelope> {
+
+    private final DeliveryFilter filter;
+
+    public KafkaEnvelopeDeserializer(DeliveryFilter filter) {
+        this.filter = filter;
+    }
+
+    @Override
+    public void open(DeserializationSchema.InitializationContext context) {
+        filter.open(context.getMetricGroup());
+    }
 
     @Override
     public void deserialize(ConsumerRecord<byte[], byte[]> record, Collector<PageviewEnvelope> out) {
-        out.collect(toEnvelope(record));
+        PageviewEnvelope delivery = toEnvelope(record);
+        if (filter.admit(delivery)) {
+            out.collect(delivery);
+        }
     }
 
     public static PageviewEnvelope toEnvelope(ConsumerRecord<byte[], byte[]> record) {
-        String eventId = headerString(record, PageviewContract.HEADER_EVENT_ID);
-        String recordType = headerString(record, PageviewContract.HEADER_RECORD_TYPE);
-        Kind kind = Kind.VISIT;
-        if (PageviewContract.RECORD_TYPE_PROGRESS.equals(recordType)) {
-            kind = Kind.PROGRESS;
-            eventId = null;
-        } else if (recordType != null) {
-            kind = Kind.UNKNOWN;
-        }
-        var position = SourcePosition.kafka(record.topic(), record.partition(), record.offset());
-        boolean trusted = record.timestampType() == TimestampType.LOG_APPEND_TIME;
-        byte[] value = record.value() == null ? new byte[0] : record.value();
-        return new PageviewEnvelope(position, record.timestamp(), trusted, eventId, kind, value);
+        String eventId = record.key() == null ? null : new String(record.key(), StandardCharsets.UTF_8);
+        return PageviewEnvelope.of(partitionLabel(record.partition()), eventId, record.timestamp(), record.value());
     }
 
-    static String headerString(ConsumerRecord<byte[], byte[]> record, String name) {
-        Header h = record.headers().lastHeader(name);
-        return h == null || h.value() == null ? null : new String(h.value(), StandardCharsets.UTF_8);
+    /** The label used in raw paths, for example {@code kafka-0}. */
+    public static String partitionLabel(int partition) {
+        return "kafka-" + partition;
     }
 
     @Override

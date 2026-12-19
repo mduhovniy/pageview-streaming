@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.pageview.common.OutputLayout;
-import io.pageview.common.store.ObjectStore;
 import io.pageview.monitoring.DuckChecks;
 
 import java.io.IOException;
@@ -24,30 +23,30 @@ public final class SnapshotBuilder {
 
     public record Options(int lookbackMinutes, Duration grace, Duration publishAllowance, Duration settle,
                           Duration staleAfter, int topDistricts) {
-        public static Options forPipeline(int lookback, int grace, int delay, int publishAllowance) {
-            if (grace < 0 || grace > 3600 || delay < 1 || delay > 30 || lookback < 1) {
+        /**
+         * Raw counts stay provisional through the delivery delay, one raw checkpoint ({@code rawPublishSeconds})
+         * and one refresh. A minute is stale three minutes after its cutoff.
+         */
+        public static Options forPipeline(int lookback, int grace, int delay, int publishAllowance, int rawPublishSeconds) {
+            if (grace < 0 || grace > 3600 || delay < 1 || delay > 30 || lookback < 1 || rawPublishSeconds < 1) {
                 throw new IllegalArgumentException("monitor window outside supported limits");
             }
             int minutes = Math.max(lookback, Math.max((grace + 59) / 60, delay) + 5);
             return new Options(minutes, Duration.ofSeconds(grace), Duration.ofSeconds(publishAllowance),
-                    Duration.ofMinutes(delay + 1L), Duration.ofMinutes(3).plusSeconds(grace), 10);
+                    Duration.ofMinutes(delay + 1L).plusSeconds(rawPublishSeconds), Duration.ofMinutes(3).plusSeconds(grace), 10);
         }
 
         public static Options defaults() {
-            return new Options(10, Duration.ofSeconds(5), Duration.ofSeconds(30), Duration.ofMinutes(3),
-                    Duration.ofMinutes(3), 10);
+            return forPipeline(10, 5, 2, 30, 60);
         }
     }
 
-    private final ObjectStore store;
     private final Sources.HealthSource health;
     private final Sources.CounterSource counters;
     private final Clock clock;
     private final Options options;
 
-    public SnapshotBuilder(ObjectStore store, Sources.HealthSource health, Sources.CounterSource counters, Clock clock,
-                           Options options) {
-        this.store = store;
+    public SnapshotBuilder(Sources.HealthSource health, Sources.CounterSource counters, Clock clock, Options options) {
         this.health = health;
         this.counters = counters;
         this.clock = clock;
@@ -58,38 +57,16 @@ public final class SnapshotBuilder {
         return options.lookbackMinutes();
     }
 
-    public ObjectNode build() throws Exception {
-        long now = clock.millis();
-        List<DuckChecks.Minute> minutes;
-        try (var duck = new DuckChecks()) {
-            minutes = duck.read(store, now, lookbackMinutes());
-        } catch (Exception unavailable) {
-            ObjectNode root = header(now, safeJobs(), safeCounters());
-            root.put("status", "unknown").put("reason", "storage unavailable");
-            root.putNull("latest_minute").putNull("totals");
-            root.putArray("series");
-            root.putArray("top_districts");
-            return root;
-        }
-        return build(now, minutes);
+    public long now() {
+        return clock.millis();
     }
 
-    /** Locally the watcher shares one recount between the Prometheus gauges and this dashboard. */
-    public ObjectNode build(long now, List<DuckChecks.Minute> minutes) throws Exception {
+    /** Builds the dashboard from one complete recount of the lookback. */
+    public ObjectNode build(long now, List<DuckChecks.Minute> minutes) {
         var jobs = safeJobs();
-        var counters = safeCounters();
-        var root = header(now, jobs, counters);
-        long probe = probeMinute(counters.probeMinuteSeconds());
+        var root = header(now, jobs, safeCounters());
         long from = OutputLayout.minuteStart(now) - lookbackMinutes() * OutputLayout.MINUTE_MS;
-        var traffic = minutes.stream().filter(m -> m.start() >= from && m.start() != probe).toList();
-        for (var minute : minutes) {
-            if (minute.start() == probe && probe >= from) {
-                var check = root.putObject("probe");
-                check.put("minute", OutputLayout.isoSeconds(probe)).put("raw", minute.rawViews());
-                check.put("live", minute.published() ? minute.liveViews() : null);
-            }
-        }
-        addTraffic(root, traffic, jobs, now);
+        addTraffic(root, minutes.stream().filter(m -> m.start() >= from).toList(), jobs, now);
         return root;
     }
 
@@ -110,15 +87,6 @@ public final class SnapshotBuilder {
         return root;
     }
 
-    private long probeMinute(Long seconds) throws Exception {
-        if (seconds != null && seconds > 0) {
-            return seconds * 1000;
-        }
-        // The gauge disappears if the generator stops. Keep excluding its startup traffic.
-        return SnapshotPublisher.read(store).map(s -> s.at("/probe/minute").asText(null))
-                .map(s -> Instant.parse(s).toEpochMilli()).orElse(-1L);
-    }
-
     private void addTraffic(ObjectNode root, List<DuckChecks.Minute> minutes, List<Sources.JobHealth> jobs, long now) {
         ArrayNode series = root.putArray("series");
         Map<String, Long> rankings = new HashMap<>();
@@ -127,6 +95,11 @@ public final class SnapshotBuilder {
         long gap = 0;
         int published = 0;
         int missing = 0;
+        int conflicts = 0;
+        long staleBefore = now - options.staleAfter().toMillis() - OutputLayout.MINUTE_MS;
+        long newest = minutes.stream().filter(m -> m.rawViews() > 0 || m.published())
+                .mapToLong(DuckChecks.Minute::start).max().orElse(-1);
+        boolean quiet = newest < staleBefore;
         boolean provisional = false;
         DuckChecks.Minute latest = null;
         DuckChecks.Minute firstRaw = null;
@@ -140,7 +113,9 @@ public final class SnapshotBuilder {
             long cutoff = minute.start() + OutputLayout.MINUTE_MS + options.grace().toMillis();
             var point = series.addObject().put("minute", OutputLayout.isoSeconds(minute.start())).put("raw", raw);
             if (!minute.published()) {
-                if (now < cutoff + options.publishAllowance().toMillis()) {
+                // A quiet stream has no later event to advance the watermark past its last window.
+                boolean waitingForTraffic = quiet && raw > 0 && minute.start() + options.grace().toMillis() >= newest;
+                if (waitingForTraffic || now < cutoff + options.publishAllowance().toMillis()) {
                     point.put("state", "open");
                 } else if (raw > 0) {
                     point.put("state", "missing");
@@ -152,8 +127,15 @@ public final class SnapshotBuilder {
                 continue;
             }
 
-            long live = minute.liveViews();
             boolean settling = now < cutoff + options.settle().toMillis();
+            if (minute.conflict()) {
+                // Two results for one minute: neither is known to be right. Keep raw visible, leave live and gap
+                // unknown and keep the minute out of every published total.
+                conflicts++;
+                point.put("state", "conflict").putNull("live").putNull("gap").put("provisional", settling);
+                continue;
+            }
+            long live = minute.liveViews();
             point.put("state", "published").put("live", live).put("gap", raw - live).put("provisional", settling);
             latest = minute;
             published++;
@@ -168,10 +150,13 @@ public final class SnapshotBuilder {
         }
 
         root.putObject("totals").put("raw", rawTotal).put("live", liveTotal).put("gap_published_minutes", gap)
-                .put("published_minutes", published).put("missing_minutes", missing).put("provisional", provisional);
+                .put("published_minutes", published).put("missing_minutes", missing).put("conflict_minutes", conflicts)
+                .put("provisional", provisional);
         addLatest(root, latest, now);
         addRankings(root, rankings, liveTotal);
-        root.put("status", status(jobs, latest == null ? firstRaw : latest, missing, now));
+        var reference = latest == null ? firstRaw : latest;
+        boolean stalled = !quiet && reference != null && reference.start() < staleBefore;
+        root.put("status", status(jobs, quiet, stalled, missing, conflicts));
     }
 
     private static void addLatest(ObjectNode root, DuckChecks.Minute latest, long now) {
@@ -204,16 +189,16 @@ public final class SnapshotBuilder {
                 .put("share", Math.round(leader.getValue() * 1000.0 / total) / 1000.0);
     }
 
-    private String status(List<Sources.JobHealth> jobs, DuckChecks.Minute reference, int missing, long now) {
+    private static String status(List<Sources.JobHealth> jobs, boolean quiet, boolean stalled, int missing, int conflicts) {
         boolean stopped = !jobs.isEmpty() && Sources.JOBS.stream().anyMatch(name ->
                 jobs.stream().noneMatch(job -> job.job().equals(name) && job.running()));
-        if (reference == null) {
-            return stopped ? "degraded" : "idle";
+        if (stopped || conflicts > 0) {
+            return "degraded";
         }
-        if (now - reference.start() - OutputLayout.MINUTE_MS > options.staleAfter().toMillis()) {
+        if (stalled) {
             return "stale";
         }
-        return stopped || missing > 0 ? "degraded" : "ok";
+        return missing > 0 ? "degraded" : quiet ? "idle" : "ok";
     }
 
     private List<Sources.JobHealth> safeJobs() {

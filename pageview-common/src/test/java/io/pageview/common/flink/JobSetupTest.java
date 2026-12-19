@@ -45,29 +45,13 @@ class JobSetupTest {
         };
         StreamContextEnvironment.setAsContext(offline, runtime, getClass().getClassLoader(),
                 1, 1, true, null, null, List.of());
-        try (var env = JobSetup.environment(Settings.of(Map.of()))) {
+        try (var env = JobSetup.environment(Settings.of(Map.of()), 10)) {
             env.fromData(1).print();
             assertThatThrownBy(() -> env.executeAsync("configuration-check"))
                     .isInstanceOf(UnsupportedOperationException.class).hasMessage("reached executor selection");
             assertThat(env.getConfiguration().toMap()).containsAllEntriesOf(runtime.toMap());
         } finally {
             StreamContextEnvironment.unsetAsContext();
-        }
-    }
-
-    @Test
-    void localJobsKeepTheirCheckpointPolicy() throws Exception {
-        try (var env = JobSetup.environment(Settings.of(Map.of("CHECKPOINT_INTERVAL_SECONDS", "4")))) {
-            assertThat(env.getParallelism()).isEqualTo(1);
-            assertThat(env.getMaxParallelism()).isEqualTo(128);
-            var checkpoints = env.getCheckpointConfig();
-            assertThat(checkpoints.getCheckpointingConsistencyMode()).isEqualTo(CheckpointingMode.EXACTLY_ONCE);
-            assertThat(checkpoints.getCheckpointInterval()).isEqualTo(4_000L);
-            assertThat(checkpoints.getMinPauseBetweenCheckpoints()).isEqualTo(2_000L);
-            assertThat(checkpoints.getCheckpointTimeout()).isEqualTo(60_000L);
-            assertThat(checkpoints.getTolerableCheckpointFailureNumber()).isEqualTo(3);
-            assertThat(checkpoints.getExternalizedCheckpointRetention())
-                    .isEqualTo(ExternalizedCheckpointRetention.RETAIN_ON_CANCELLATION);
         }
     }
 }

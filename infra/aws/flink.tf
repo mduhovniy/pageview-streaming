@@ -3,10 +3,11 @@ locals {
     raw = {
       jar = "pageview-raw-stream.jar"
       properties = merge(local.property_base, {
-        "OUTPUT_URI"            = "s3://${local.data_bucket}/"
-        "RAW_REFRESH_SECONDS"   = "15"
-        "DEDUP_HORIZON_SECONDS" = "3600"
+        "OUTPUT_URI"            = "s3a://${local.data_bucket}/"
+        "DEDUP_HORIZON_SECONDS" = "600"
       })
+      # Fewer, larger Parquet parts: each checkpoint commits one part per open hour and partition.
+      checkpoint_ms = 60000
       reads_stream  = true
       writes_stream = false
       s3_prefix     = "raw/"
@@ -14,11 +15,12 @@ locals {
     agg = {
       jar = "pageview-postcode-agg-stream.jar"
       properties = merge(local.property_base, {
-        "OUTPUT_URI"            = "s3://${local.data_bucket}/"
+        "OUTPUT_URI"            = "s3a://${local.data_bucket}/"
         "GRACE_SECONDS"         = tostring(var.grace_seconds)
         "FUTURE_SKEW_SECONDS"   = "60"
-        "DEDUP_HORIZON_SECONDS" = "3600"
+        "DEDUP_HORIZON_SECONDS" = "600"
       })
+      checkpoint_ms = 10000
       reads_stream  = true
       writes_stream = false
       s3_prefix     = "agg/"
@@ -26,13 +28,13 @@ locals {
     gen = {
       jar = "pageview-generator-stream.jar"
       properties = merge(local.property_base, {
-        "PROBE_GRACE_SECONDS" = tostring(var.grace_seconds)
-        "TPS"                 = tostring(var.tps)
-        "LATE_PERCENT"        = tostring(var.late_percent)
-        "LATE_DELAY_MINUTES"  = tostring(var.late_delay_minutes)
-        "DUPLICATE_PERCENT"   = tostring(var.duplicate_percent)
-        "SEED"                = "1"
+        "TPS"                = tostring(var.tps)
+        "LATE_PERCENT"       = tostring(var.late_percent)
+        "LATE_DELAY_MINUTES" = tostring(var.late_delay_minutes)
+        "DUPLICATE_PERCENT"  = tostring(var.duplicate_percent)
+        "SEED"               = "1"
       })
+      checkpoint_ms = 10000
       reads_stream  = false
       writes_stream = true
       s3_prefix     = ""
@@ -115,9 +117,20 @@ data "aws_iam_policy_document" "flink" {
   dynamic "statement" {
     for_each = each.value.s3_prefix == "" ? [] : [1]
     content {
-      sid       = "OwnOutputPrefix"
-      actions   = ["s3:GetObject", "s3:PutObject"]
+      sid = "OwnOutputPrefix"
+      # FileSink writes multipart uploads, commits them on checkpoint and removes temporary recovery objects.
+      actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload",
+      "s3:ListMultipartUploadParts"]
       resources = ["${module.storage.bucket_arn}/${each.value.s3_prefix}*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = each.value.s3_prefix == "" ? [] : [1]
+    content {
+      sid       = "ListMultipartUploads"
+      actions   = ["s3:ListBucketMultipartUploads"]
+      resources = [module.storage.bucket_arn]
     }
   }
 
@@ -185,7 +198,7 @@ resource "aws_kinesisanalyticsv2_application" "consumer" {
       checkpoint_configuration {
         configuration_type            = "CUSTOM"
         checkpointing_enabled         = true
-        checkpoint_interval           = 10000
+        checkpoint_interval           = each.value.checkpoint_ms
         min_pause_between_checkpoints = 5000
       }
       monitoring_configuration {
@@ -193,9 +206,10 @@ resource "aws_kinesisanalyticsv2_application" "consumer" {
         log_level          = "WARN"
         metrics_level      = "APPLICATION"
       }
+      # One subtask per shard.
       parallelism_configuration {
         configuration_type   = "CUSTOM"
-        parallelism          = 1
+        parallelism          = 3
         parallelism_per_kpu  = 1
         auto_scaling_enabled = false
       }
@@ -251,7 +265,7 @@ resource "aws_kinesisanalyticsv2_application" "generator" {
       checkpoint_configuration {
         configuration_type            = "CUSTOM"
         checkpointing_enabled         = true
-        checkpoint_interval           = 10000
+        checkpoint_interval           = local.apps.gen.checkpoint_ms
         min_pause_between_checkpoints = 5000
       }
       monitoring_configuration {
@@ -259,9 +273,10 @@ resource "aws_kinesisanalyticsv2_application" "generator" {
         log_level          = "WARN"
         metrics_level      = "APPLICATION"
       }
+      # Three producer subtasks, one per shard of capacity.
       parallelism_configuration {
         configuration_type   = "CUSTOM"
-        parallelism          = 1
+        parallelism          = 3
         parallelism_per_kpu  = 1
         auto_scaling_enabled = false
       }
@@ -285,11 +300,10 @@ resource "aws_kinesisanalyticsv2_application" "generator" {
     log_stream_arn = aws_cloudwatch_log_stream.flink["gen"].arn
   }
 
-  # The startup probe needs both readers and the dashboard before it can emit traffic.
+  # Start traffic once both readers, the monitor and its alarms exist.
   depends_on = [
     aws_iam_role_policy.flink,
     aws_kinesisanalyticsv2_application.consumer,
-    aws_s3_bucket_notification.outputs,
     aws_scheduler_schedule.monitor,
     aws_apigatewayv2_stage.dashboard,
     aws_apigatewayv2_route.dashboard,

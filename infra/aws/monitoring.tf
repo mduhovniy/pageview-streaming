@@ -46,9 +46,11 @@ data "aws_iam_policy_document" "monitor" {
     resources = ["${module.storage.bucket_arn}/raw/*", "${module.storage.bucket_arn}/agg/*"]
   }
   statement {
-    sid       = "PublishSnapshot"
-    actions   = ["s3:GetObject", "s3:PutObject"]
-    resources = ["${module.storage.bucket_arn}/monitor/latest.json"]
+    # The public snapshot, plus the private part-count cache and refresh status only this function reads.
+    sid     = "MonitorState"
+    actions = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${module.storage.bucket_arn}/monitor/latest.json", "${module.storage.bucket_arn}/monitor/part-counts.json",
+    "${module.storage.bucket_arn}/monitor/status.json"]
   }
   statement {
     # A missing key must read as absent, not as access denied.
@@ -58,7 +60,7 @@ data "aws_iam_policy_document" "monitor" {
     condition {
       test     = "StringLikeIfExists"
       variable = "s3:prefix"
-      values   = ["raw/*", "agg/*", "monitor/latest.json"]
+      values   = ["raw/*", "agg/*", "monitor/latest.json", "monitor/part-counts.json", "monitor/status.json"]
     }
   }
   statement {
@@ -92,8 +94,9 @@ resource "aws_lambda_function" "monitor" {
   handler       = "io.pageview.monitoring.aws.MonitorHandler::handleRequest"
   s3_bucket     = module.storage.bucket_name
   s3_key        = aws_s3_object.jar[local.lambda_jar].key
-  memory_size   = 1024
-  timeout       = 60
+  # Downloads stay within MAX_FETCH_BYTES and MAX_FETCH_SECONDS per run; one part at a time on local disk.
+  memory_size = 2048
+  timeout     = 60
 
   ephemeral_storage {
     size = 1024
@@ -101,45 +104,21 @@ resource "aws_lambda_function" "monitor" {
 
   environment {
     variables = {
-      OUTPUT_BUCKET         = module.storage.bucket_name
-      GENERATOR_APPLICATION = local.app_names.generator
-      RAW_APPLICATION       = local.app_names.raw
-      STREAM_NAME           = aws_kinesis_stream.pageviews.name
-      AGG_APPLICATION       = local.app_names.aggregation
-      GRACE_SECONDS         = tostring(var.grace_seconds)
-      LATE_DELAY_MINUTES    = tostring(var.late_delay_minutes)
-      JAVA_TOOL_OPTIONS     = "-XX:+TieredCompilation -XX:TieredStopAtLevel=1"
+      OUTPUT_BUCKET          = module.storage.bucket_name
+      GENERATOR_APPLICATION  = local.app_names.generator
+      RAW_APPLICATION        = local.app_names.raw
+      STREAM_NAME            = aws_kinesis_stream.pageviews.name
+      AGG_APPLICATION        = local.app_names.aggregation
+      GRACE_SECONDS          = tostring(var.grace_seconds)
+      LATE_DELAY_MINUTES     = tostring(var.late_delay_minutes)
+      RAW_CHECKPOINT_SECONDS = tostring(local.apps.raw.checkpoint_ms / 1000)
+      MAX_FETCH_BYTES        = "268435456"
+      MAX_FETCH_SECONDS      = "30"
+      JAVA_TOOL_OPTIONS      = "-XX:+TieredCompilation -XX:TieredStopAtLevel=1"
     }
   }
 
   depends_on = [aws_iam_role_policy.monitor, aws_cloudwatch_log_group.monitor]
-}
-
-resource "aws_lambda_permission" "monitor_s3" {
-  statement_id   = "S3Outputs"
-  action         = "lambda:InvokeFunction"
-  function_name  = aws_lambda_function.monitor.function_name
-  principal      = "s3.amazonaws.com"
-  source_arn     = module.storage.bucket_arn
-  source_account = local.account
-}
-
-resource "aws_s3_bucket_notification" "outputs" {
-  bucket = module.storage.bucket_name
-
-  lambda_function {
-    lambda_function_arn = aws_lambda_function.monitor.arn
-    events              = ["s3:ObjectCreated:*"]
-    filter_prefix       = "raw/"
-  }
-
-  lambda_function {
-    lambda_function_arn = aws_lambda_function.monitor.arn
-    events              = ["s3:ObjectCreated:*"]
-    filter_prefix       = "agg/"
-  }
-
-  depends_on = [aws_lambda_permission.monitor_s3]
 }
 
 data "aws_iam_policy_document" "scheduler_assume" {
@@ -172,7 +151,7 @@ resource "aws_iam_role_policy" "monitor_schedule" {
   })
 }
 
-# Catches quiet or missed intervals and polls job health even when no object changes.
+# The only routine refresh trigger. Each run reads only parts it has not cached yet.
 resource "aws_scheduler_schedule" "monitor" {
   name                = "${local.prefix}-monitor"
   depends_on          = [aws_iam_role_policy.monitor_schedule]
@@ -364,18 +343,44 @@ resource "aws_cloudwatch_metric_alarm" "monitor_silent" {
   ok_actions          = [var.alarm_topic_arn]
 }
 
+# How far closing the oldest open minute is overdue after grace, counted only while the stream receives
+# records: an idle stream closes no minutes and is not an incident. Near zero for any healthy grace.
 resource "aws_cloudwatch_metric_alarm" "minute_overdue" {
   alarm_name          = "${local.prefix}-minute-overdue"
-  alarm_description   = "EU-1 ${local.prefix} had a minute more than two minutes overdue in two consecutive samples. Check generator progress, aggregation checkpoints and S3 writes."
-  namespace           = "AWS/KinesisAnalytics"
-  metric_name         = "MinuteOverdueMillis"
-  dimensions          = { Application = local.app_names.aggregation }
-  statistic           = "Maximum"
-  period              = 60
+  alarm_description   = "EU-1 ${local.prefix} received records but a minute stayed open more than two minutes after its end plus grace, in two consecutive samples. Check every shard for traffic, aggregation checkpoints and S3 writes."
   evaluation_periods  = 2
   threshold           = 120000
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
   alarm_actions       = [var.alarm_topic_arn]
   ok_actions          = [var.alarm_topic_arn]
+
+  metric_query {
+    id          = "overdue"
+    expression  = "IF(incoming > 0, minute, 0)"
+    label       = "Minute close overdue while records arrive"
+    return_data = true
+  }
+
+  metric_query {
+    id = "minute"
+    metric {
+      namespace   = "AWS/KinesisAnalytics"
+      metric_name = "MinuteOverdueMillis"
+      dimensions  = { Application = local.app_names.aggregation }
+      stat        = "Maximum"
+      period      = 60
+    }
+  }
+
+  metric_query {
+    id = "incoming"
+    metric {
+      namespace   = "AWS/Kinesis"
+      metric_name = "IncomingRecords"
+      dimensions  = { StreamName = aws_kinesis_stream.pageviews.name }
+      stat        = "Sum"
+      period      = 60
+    }
+  }
 }

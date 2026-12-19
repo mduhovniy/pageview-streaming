@@ -704,8 +704,8 @@
     },
     {
       "type": "stat",
-      "title": "Publication delay after cutoff",
-      "description": "Wall-clock time between minuteEnd + grace and the S3 write. Includes consumer lag and clock progress.",
+      "title": "Minute close overdue",
+      "description": "How long closing the oldest open minute with visits is overdue, after grace. Normal is near zero for any grace; it grows when a watermark stalls or the first minute never closes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -750,7 +750,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_last_publication_delay_ms{job_name=\"pageview_postcode_agg_stream\"}",
+          "expr": "max(flink_taskmanager_job_task_operator_minute_overdue_ms{job_name=\"pageview_postcode_agg_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -814,8 +814,8 @@
     },
     {
       "type": "stat",
-      "title": "Pending minute overdue",
-      "description": "",
+      "title": "Repeated minutes suppressed",
+      "description": "Results for an already closed minute after a restore. They are counted and dropped.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -828,7 +828,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "ms",
+          "unit": "short",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -864,7 +864,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_pending_minute_overdue_ms{job_name=\"pageview_postcode_agg_stream\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_minute_results_suppressed{job_name=\"pageview_postcode_agg_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -873,8 +873,8 @@
     },
     {
       "type": "stat",
-      "title": "Publish conflicts",
-      "description": "",
+      "title": "Conflicting minutes",
+      "description": "Minutes in the lookback with more than one complete aggregate part.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -923,7 +923,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_minute_publish_conflicts{job_name=\"pageview_postcode_agg_stream\"}",
+          "expr": "watch_conflict_minutes",
           "refId": "A",
           "instant": true
         }
@@ -978,7 +978,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_accepted_visits{job_name=\"pageview_postcode_agg_stream\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_accepted_visits{job_name=\"pageview_postcode_agg_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -1033,7 +1033,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_postcode_agg_stream\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_postcode_agg_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -1043,7 +1043,7 @@
     {
       "type": "stat",
       "title": "Late visits",
-      "description": "These visits arrived at or after minute end plus grace.",
+      "description": "Visits for a minute that had already closed. Raw keeps them; live counts do not.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1088,7 +1088,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "clamp_min(sum by (job_name) (flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}) - sum by (job_name) (flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name=\"pageview_postcode_agg_stream\"}), 0)",
+          "expr": "sum by (job_name) (flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -1147,7 +1147,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_invalid_records{job_name=\"pageview_postcode_agg_stream\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_deserializer_invalid_records{job_name=\"pageview_postcode_agg_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -1202,7 +1202,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_business_deliveries{job_name=\"pageview_postcode_agg_stream\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_business_deliveries{job_name=\"pageview_postcode_agg_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -1303,7 +1303,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_accepted_visits{job_name=\"pageview_postcode_agg_stream\"}[1m])",
+          "expr": "sum(increase(flink_taskmanager_job_task_operator_accepted_visits{job_name=\"pageview_postcode_agg_stream\"}[1m]))",
           "legendFormat": "accepted",
           "refId": "A"
         },
@@ -1312,7 +1312,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_postcode_agg_stream\"}[1m])",
+          "expr": "sum(increase(flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_postcode_agg_stream\"}[1m]))",
           "legendFormat": "duplicate",
           "refId": "B"
         },
@@ -1321,7 +1321,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}[1m])) - sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name=\"pageview_postcode_agg_stream\"}[1m])), 0)",
+          "expr": "sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}[1m]))",
           "legendFormat": "late",
           "refId": "C"
         },
@@ -1330,8 +1330,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name=\"pageview_postcode_agg_stream\"}[1m]))",
-          "legendFormat": "on time, already closed",
+          "expr": "sum by (job_name) (increase(flink_taskmanager_job_task_operator_minute_results_suppressed{job_name=\"pageview_postcode_agg_stream\"}[1m]))",
+          "legendFormat": "repeated minute suppressed",
           "refId": "D"
         },
         {
@@ -1339,7 +1339,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_invalid_records{job_name=\"pageview_postcode_agg_stream\"}[1m])",
+          "expr": "sum(increase(flink_taskmanager_job_task_operator_deserializer_invalid_records{job_name=\"pageview_postcode_agg_stream\"}[1m]))",
           "legendFormat": "invalid",
           "refId": "E"
         }
@@ -1349,7 +1349,7 @@
     {
       "type": "timeseries",
       "title": "Late and duplicate rate (5 min)",
-      "description": "Late means the visit arrived at or after its cutoff. On-time replays appear separately in Aggregation outcomes. A small number of deliveries can yield a high percentage when traffic stops.",
+      "description": "Late means the visit reached its minute after the minute closed.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1385,7 +1385,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}[5m])) - sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_after_close_before_cutoff{job_name=\"pageview_postcode_agg_stream\"}[5m])), 0) / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name=\"pageview_postcode_agg_stream\"}[5m])), 1)",
+          "expr": "sum by (job_name) (increase(flink_taskmanager_job_task_operator_late_visits{job_name=\"pageview_postcode_agg_stream\"}[5m])) / clamp_min(sum by (job_name) (increase(flink_taskmanager_job_task_operator_business_deliveries{job_name=\"pageview_postcode_agg_stream\"}[5m])), 1)",
           "legendFormat": "late rate",
           "refId": "A"
         },
@@ -1416,8 +1416,8 @@
     },
     {
       "type": "stat",
-      "title": "Raw snapshot age",
-      "description": "Seconds since the current hour object was last replaced. Only grows while new data waits.",
+      "title": "Raw commit wait",
+      "description": "Seconds the oldest archived record has waited for its Parquet part to be committed, as the raw job reports it. Zero while idle; expect up to about one raw checkpoint (60 s) under traffic. It also grows when the first commit of a fresh job never happens.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1463,7 +1463,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - flink_taskmanager_job_task_operator_raw_last_publish_timestamp_seconds{job_name=\"pageview_raw_stream\"}",
+          "expr": "max(flink_taskmanager_job_task_operator_raw_uncommitted_age_ms{job_name=\"pageview_raw_stream\"}) / 1000",
           "refId": "A",
           "instant": true
         }
@@ -1472,8 +1472,8 @@
     },
     {
       "type": "stat",
-      "title": "Unpublished raw data age",
-      "description": "",
+      "title": "Watcher bytes fetched",
+      "description": "Bytes downloaded by the last refresh. An unchanged refresh fetches nothing.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1486,7 +1486,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "ms",
+          "unit": "bytes",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -1522,7 +1522,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_raw_unpublished_age_ms{job_name=\"pageview_raw_stream\"}",
+          "expr": "watch_last_run_bytes_fetched",
           "refId": "A",
           "instant": true
         }
@@ -1532,7 +1532,6 @@
     {
       "type": "stat",
       "title": "Records archived",
-      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1577,7 +1576,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_raw_records_appended{job_name=\"pageview_raw_stream\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_raw_records_archived{job_name=\"pageview_raw_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -1632,7 +1631,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_raw_stream\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_raw_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -1641,8 +1640,8 @@
     },
     {
       "type": "stat",
-      "title": "Snapshot writes",
-      "description": "",
+      "title": "Invalid records archived",
+      "description": "Malformed payloads and invalid IDs, kept under raw/invalid/.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1687,7 +1686,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_raw_snapshot_writes{job_name=\"pageview_raw_stream\"}",
+          "expr": "sum(flink_taskmanager_job_task_operator_raw_records_invalid{job_name=\"pageview_raw_stream\"})",
           "refId": "A",
           "instant": true
         }
@@ -1696,8 +1695,7 @@
     },
     {
       "type": "stat",
-      "title": "Multiline skipped",
-      "description": "",
+      "title": "Watcher refresh duration",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1710,7 +1708,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "ms",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -1746,7 +1744,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "flink_taskmanager_job_task_operator_raw_multiline_rejected{job_name=\"pageview_raw_stream\"}",
+          "expr": "watch_last_run_duration_ms",
           "refId": "A",
           "instant": true
         }
@@ -1792,7 +1790,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_raw_records_appended{job_name=\"pageview_raw_stream\"}[1m])",
+          "expr": "sum(increase(flink_taskmanager_job_task_operator_raw_records_archived{job_name=\"pageview_raw_stream\"}[1m]))",
           "legendFormat": "archived",
           "refId": "A"
         },
@@ -1801,7 +1799,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_raw_stream\"}[1m])",
+          "expr": "sum(increase(flink_taskmanager_job_task_operator_duplicates{job_name=\"pageview_raw_stream\"}[1m]))",
           "legendFormat": "duplicate",
           "refId": "B"
         },
@@ -1810,8 +1808,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(flink_taskmanager_job_task_operator_raw_snapshot_writes{job_name=\"pageview_raw_stream\"}[1m])",
-          "legendFormat": "snapshot writes",
+          "expr": "sum(increase(flink_taskmanager_job_task_operator_raw_records_invalid{job_name=\"pageview_raw_stream\"}[1m]))",
+          "legendFormat": "invalid",
           "refId": "C"
         }
       ],

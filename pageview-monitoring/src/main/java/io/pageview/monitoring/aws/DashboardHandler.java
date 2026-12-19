@@ -1,11 +1,11 @@
 package io.pageview.monitoring.aws;
 
-import io.pageview.common.store.ObjectStore;
+import io.pageview.common.Settings;
+import io.pageview.monitoring.store.ObjectStore;
 import io.pageview.monitoring.snapshot.DashboardRoutes;
 import io.pageview.monitoring.snapshot.SnapshotPublisher;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -20,7 +20,7 @@ public final class DashboardHandler {
     private final ObjectStore store;
 
     public DashboardHandler() {
-        this(MonitorHandler.store(System.getenv()));
+        this(MonitorHandler.store(Settings.of(System.getenv())));
     }
 
     DashboardHandler(ObjectStore store) {
@@ -38,12 +38,7 @@ public final class DashboardHandler {
                 () -> store.get(SnapshotPublisher.KEY).map(ObjectStore.StoredObject::body));
         Map<String, Object> headers = new LinkedHashMap<>(r.headers());
         headers.put("Content-Type", r.contentType());
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("statusCode", r.status());
-        out.put("headers", headers);
-        boolean text = r.contentType().startsWith("text/") || r.contentType().startsWith("application/json");
-        out.put("isBase64Encoded", !text);
-        out.put("body", text ? new String(r.body(), StandardCharsets.UTF_8) : Base64.getEncoder().encodeToString(r.body()));
-        return out;
+        return Map.of("statusCode", r.status(), "headers", headers,
+                "body", new String(r.body(), StandardCharsets.UTF_8));
     }
 }

@@ -77,7 +77,6 @@
   <section class="card span4"><h2>Jobs</h2><table id="jobs"><tbody><tr><td class="muted">unknown</td></tr></tbody></table></section>
 
   <section class="card span12"><h2>Minutes</h2>
-    <div class="muted" id="probe"></div>
     <div class="muted" id="settling" hidden>Provisional rows have final live counts. Delayed arrivals can still increase the raw count and gap.</div>
     <table id="minutes"><thead><tr><th>Minute (UTC)</th><th>State</th><th>Raw</th><th>Live</th><th>Gap</th></tr></thead><tbody></tbody></table></section>
 </main>
@@ -181,7 +180,7 @@
       st.appendChild(tag);
       tr.appendChild(st);
       tr.appendChild(el("td", {}, num(p.raw)));
-      tr.appendChild(el("td", {}, p.live === null ? (p.state === "empty" ? "0" : "not published") : num(p.live)));
+      tr.appendChild(el("td", {}, p.live === null ? (p.state === "empty" ? "0" : p.state === "conflict" ? "two results" : "not published") : num(p.live)));
       tr.appendChild(el("td", {}, p.gap === null ? "" : num(p.gap)));
       body.appendChild(tr);
     });
@@ -196,8 +195,6 @@
       txt("window", minutesBack + " min · " + hhmm(start) + "–" + hhmm(until) + " UTC");
       txt("leaderWindow", "· " + minutesBack + " min");
     }
-    txt("probe", s.probe ? "Startup check at " + hhmm(s.probe.minute) + " UTC · " +
-      num(s.probe.raw) + " raw · " + num(s.probe.live) + " live · excluded from totals" : "");
     $("settling").hidden = !(s.series || []).some(function (p) { return p.provisional; });
     txt("latestMinute", l ? hhmm(l.minute) : "unknown");
     txt("latestAge", l ? "minute ended " + l.age_seconds + " s ago" : (s.status === "idle" ? "no traffic yet" : ""));

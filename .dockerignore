@@ -1,6 +1,7 @@
 **/target
 .git
 .aws
+infra/foundation
 .*
 .env
 .env.*

@@ -1,4 +1,6 @@
 locals {
+  reader_parallelism = 3
+
   apps = {
     raw = {
       jar = "pageview-raw-stream.jar"
@@ -209,7 +211,7 @@ resource "aws_kinesisanalyticsv2_application" "consumer" {
       # One subtask per shard.
       parallelism_configuration {
         configuration_type   = "CUSTOM"
-        parallelism          = 3
+        parallelism          = local.reader_parallelism
         parallelism_per_kpu  = 1
         auto_scaling_enabled = false
       }

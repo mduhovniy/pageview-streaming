@@ -16,10 +16,11 @@ public final class Sources {
         }
     }
 
-    /** Business counters and consumer lag. Null fields were not available from the metric source. */
-    public record Counters(Long duplicates, Long late, Long invalid, Long lag, String lagUnit, Instant sampledAt) {
+    /** The estimate flag applies to visit counters only. Missing measurements stay null. */
+    public record Counters(Long duplicates, Long late, Long invalid, Long lag, String lagUnit, Instant sampledAt,
+                           boolean estimated) {
         public static Counters unknown() {
-            return new Counters(null, null, null, null, null, null);
+            return new Counters(null, null, null, null, null, null, false);
         }
     }
 

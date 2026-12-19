@@ -21,7 +21,7 @@
   .s-degraded, .s-stale { background:color-mix(in srgb, var(--warn) 20%, transparent); color:var(--warn); }
   .s-unknown, .s-offline { background:color-mix(in srgb, var(--bad) 18%, transparent); color:var(--bad); }
   main { display:grid; gap:14px; padding:12px 20px 24px; grid-template-columns:repeat(12, 1fr); }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card { min-width:0; overflow-x:auto; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
   .card h2 { font-size:12px; font-weight:600; color:var(--muted); margin:0 0 8px; text-transform:uppercase; letter-spacing:.05em; }
   .span3 { grid-column:span 3; } .span4 { grid-column:span 4; } .span8 { grid-column:span 8; } .span12 { grid-column:span 12; }
   @media (max-width: 900px) { .span3, .span4, .span8 { grid-column:span 12; } }
@@ -37,11 +37,20 @@
   th, td { padding:4px 6px; border-bottom:1px solid var(--line); text-align:right; }
   th:first-child, td:first-child { text-align:left; }
   .tag { font-size:11px; padding:1px 6px; border-radius:4px; border:1px solid var(--line); color:var(--muted); }
-  .tag.missing { color:var(--bad); border-color:var(--bad); }
+  .tag.missing, .deficit { color:var(--bad); border-color:var(--bad); }
   .tag.prov { color:var(--warn); border-color:var(--warn); }
   svg text { fill:var(--ink); }
-  .legend { display:flex; gap:14px; font-size:12px; color:var(--muted); }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted); }
   .sw { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  @media (max-width: 500px) {
+    main, header { padding-inline:10px; }
+    .card { padding:12px 10px; }
+    #minutes { font-size:12px; }
+    #minutes th, #minutes td { padding:5px 3px; }
+    .tag { display:inline-block; padding-inline:3px; }
+    #trend .tick { font-size:18px; }
+    #trend .alternate { display:none; }
+  }
 </style>
 </head>
 <body>
@@ -55,11 +64,13 @@
   <section class="card span3"><h2>Latest published minute (UTC)</h2>
     <div class="big" id="latestMinute">unknown</div>
     <div class="muted" id="latestAge"></div></section>
-  <section class="card span3"><h2>Observed throughput</h2>
-    <div class="big" id="throughput">unknown</div><div class="muted">live visits per second in that minute</div></section>
-  <section class="card span3"><h2>Raw, live and gap</h2>
-    <dl class="kv"><dt>Raw recount</dt><dd id="rawTotal">unknown</dd><dt>Live counts</dt><dd id="liveTotal">unknown</dd>
-      <dt>Gap on published minutes</dt><dd id="gapTotal">unknown</dd></dl></section>
+  <section class="card span3"><h2>Live visits per second</h2>
+    <div class="big" id="throughput">unknown</div>
+    <div class="muted">Latest published count divided by 60. A partial first minute lowers this average.</div></section>
+  <section class="card span3"><h2>Settled minutes</h2>
+    <dl class="kv"><dt>Raw</dt><dd id="rawTotal">—</dd><dt>Live</dt><dd id="liveTotal">—</dd>
+      <dt>Raw − live</dt><dd id="gapTotal">—</dd></dl>
+    <div class="muted" id="coverage">Waiting for settled visits</div></section>
   <section class="card span3"><h2>Delivery outcomes</h2>
     <dl class="kv"><dt>Duplicates</dt><dd id="dups">unknown</dd><dt>Late</dt><dd id="late">unknown</dd>
       <dt>Invalid</dt><dd id="invalid">unknown</dd><dt>Consumer lag</dt><dd id="lag">unknown</dd></dl>
@@ -72,12 +83,13 @@
 
   <section class="card span8"><h2>Raw and live visits per minute</h2>
     <div class="legend"><span><i class="sw" style="background:var(--raw)"></i>raw recount</span>
+      <span><i class="sw" style="background:var(--raw);opacity:.45"></i>raw still settling</span>
       <span><i class="sw" style="background:var(--accent)"></i>live count</span></div>
     <svg id="trend" viewBox="0 0 600 180" width="100%" height="190" role="img" aria-label="Raw and live visits per minute"></svg></section>
   <section class="card span4"><h2>Jobs</h2><table id="jobs"><tbody><tr><td class="muted">unknown</td></tr></tbody></table></section>
 
   <section class="card span12"><h2>Minutes</h2>
-    <div class="muted" id="settling" hidden>Provisional rows have final live counts. Delayed arrivals can still increase the raw count and gap.</div>
+    <div class="muted" id="settling" hidden>Live counts are final. The gap appears after raw checkpoints and delayed arrivals have had time to land.</div>
     <table id="minutes"><thead><tr><th>Minute (UTC)</th><th>State</th><th>Raw</th><th>Live</th><th>Gap</th></tr></thead><tbody></tbody></table></section>
 </main>
 <script>
@@ -141,19 +153,21 @@
     if (!pts.length) { svg.appendChild(el("text", {x: 300, y: 95, "text-anchor": "middle"}, "unknown")); return; }
     var max = 1;
     pts.forEach(function (p) { max = Math.max(max, p.raw || 0, p.live || 0); });
-    var w = 600 / pts.length, h = 150;
+    var w = 600 / pts.length, h = 150, step = Math.ceil(pts.length / 10);
     pts.forEach(function (p, i) {
       var x = i * w;
       var rh = h * (p.raw || 0) / max;
-      svg.appendChild(el("rect", {x: x + w * 0.12, y: h - rh, width: w * 0.36, height: rh, fill: "var(--raw)"}));
+      svg.appendChild(el("rect", {x: x + w * 0.12, y: h - rh, width: w * 0.36, height: rh,
+        fill: "var(--raw)", opacity: p.provisional && p.state === "published" ? 0.45 : 1}));
       if (p.live !== null && p.live !== undefined) {
         var lh = h * p.live / max;
         svg.appendChild(el("rect", {x: x + w * 0.52, y: h - lh, width: w * 0.36, height: lh, fill: "var(--accent)"}));
       } else if (p.state === "missing") {
         svg.appendChild(el("text", {x: x + w * 0.7, y: h - 4, "text-anchor": "middle", "font-size": 14, fill: "var(--bad)"}, "!"));
       }
-      if (i % Math.ceil(pts.length / 10) === 0) {
-        svg.appendChild(el("text", {x: Math.max(18, x + w / 2), y: 172, "text-anchor": "middle", "font-size": 11, fill: "var(--muted)"}, hhmm(p.minute)));
+      if (i % step === 0) {
+        svg.appendChild(el("text", {x: Math.max(28, x + w / 2), y: 172, "text-anchor": "middle",
+          "class": i % (2 * step) ? "tick alternate" : "tick", "font-size": 11}, hhmm(p.minute)));
       }
     });
     svg.appendChild(el("line", {x1: 0, y1: h, x2: 600, y2: h, stroke: "var(--line)"}));
@@ -175,13 +189,16 @@
       var tr = el("tr");
       tr.appendChild(el("td", {}, hhmm(p.minute)));
       var st = el("td");
-      var tag = el("span", {"class": "tag" + (p.state === "missing" ? " missing" : p.provisional ? " prov" : "")},
-        p.provisional ? "provisional" : p.state);
+      var settling = p.state === "published" && p.provisional;
+      var issue = p.state === "missing" || p.state === "conflict";
+      var tag = el("span", {"class": "tag" + (issue ? " missing" : settling ? " prov" : "")},
+        settling ? "settling" : p.waiting_for_input ? "awaiting input" : p.state);
       st.appendChild(tag);
       tr.appendChild(st);
       tr.appendChild(el("td", {}, num(p.raw)));
-      tr.appendChild(el("td", {}, p.live === null ? (p.state === "empty" ? "0" : p.state === "conflict" ? "two results" : "not published") : num(p.live)));
-      tr.appendChild(el("td", {}, p.gap === null ? "" : num(p.gap)));
+      tr.appendChild(el("td", {}, p.live === null ? (p.state === "empty" ? "0" : "—") : num(p.live)));
+      tr.appendChild(el("td", {"class": !settling && p.gap < 0 ? "deficit" : ""},
+        settling ? "pending" : p.gap === null ? "—" : num(p.gap)));
       body.appendChild(tr);
     });
   }
@@ -195,18 +212,23 @@
       txt("window", minutesBack + " min · " + hhmm(start) + "–" + hhmm(until) + " UTC");
       txt("leaderWindow", "· " + minutesBack + " min");
     }
-    $("settling").hidden = !(s.series || []).some(function (p) { return p.provisional; });
+    $("settling").hidden = !(s.totals && s.totals.provisional);
     txt("latestMinute", l ? hhmm(l.minute) : "unknown");
     txt("latestAge", l ? "minute ended " + l.age_seconds + " s ago" : (s.status === "idle" ? "no traffic yet" : ""));
     txt("throughput", l ? String(l.visits_per_second) : "unknown");
-    var t = s.totals;
-    txt("rawTotal", t ? num(t.raw) : "unknown");
-    txt("liveTotal", t ? num(t.live) : "unknown");
-    txt("gapTotal", t ? num(t.gap_published_minutes) + (t.provisional ? " (provisional)" : "") : "unknown");
+    var t = s.settled;
+    txt("rawTotal", t ? num(t.raw) : "—");
+    txt("liveTotal", t ? num(t.live) : "—");
+    txt("gapTotal", t ? num(t.gap) : "—");
+    $("gapTotal").classList.toggle("deficit", !!t && t.gap < 0);
+    var published = s.totals && s.totals.published_minutes;
+    txt("coverage", published ? (t ? t.minutes : 0) + " of " + published +
+      (published === 1 ? " published minute settled" : " published minutes settled") : "No published minutes");
     var c = s.counters || {};
     txt("dups", num(c.duplicates)); txt("late", num(c.late)); txt("invalid", num(c.invalid));
     txt("lag", c.lag === null || c.lag === undefined ? "unknown" : num(c.lag) + " " + (c.lag_unit || ""));
-    txt("countersAt", c.sampled_at ? "counters sampled " + hhmm(c.sampled_at) + " UTC" : "counters unavailable");
+    txt("countersAt", c.sampled_at ? (c.estimated ? "Estimated job totals" : "Job totals") +
+      " since startup · " + hhmm(c.sampled_at) + " UTC" : "Counters unavailable");
     leader(s); top(s); trend(s); jobs(s); minutes(s);
   }
   function poll() {

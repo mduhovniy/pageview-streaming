@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.kinesisanalyticsv2.KinesisAnalyticsV2Clie
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,7 @@ final class AwsSources implements Sources.HealthSource, Sources.CounterSource {
     private final CloudWatchClient cloudWatch;
     private final Map<String, String> applications;
     private final Dimension aggregation;
+    private final int parallelism;
     private final Dimension stream;
 
     AwsSources(Settings settings) {
@@ -31,6 +33,7 @@ final class AwsSources implements Sources.HealthSource, Sources.CounterSource {
         applications = Map.of("generator", settings.require("GENERATOR_APPLICATION"),
                 "raw", settings.require("RAW_APPLICATION"), "aggregation", settings.require("AGG_APPLICATION"));
         aggregation = Dimension.builder().name("Application").value(applications.get("aggregation")).build();
+        parallelism = settings.getInt("AGG_PARALLELISM", 3);
         stream = Dimension.builder().name("StreamName").value(settings.require("STREAM_NAME")).build();
         flink = KinesisAnalyticsV2Client.builder().region(region)
                 .httpClientBuilder(UrlConnectionHttpClient.builder()).build();
@@ -54,28 +57,36 @@ final class AwsSources implements Sources.HealthSource, Sources.CounterSource {
 
     @Override
     public Sources.Counters counters() {
-        Instant now = Instant.now();
-        var duplicates = latest(now, "AWS/KinesisAnalytics", aggregation, "VisitDuplicates", Statistic.SUM);
-        var late = latest(now, "AWS/KinesisAnalytics", aggregation, "VisitLate", Statistic.SUM);
-        var invalid = latest(now, "AWS/KinesisAnalytics", aggregation, "VisitInvalid", Statistic.SUM);
-        var lag = latest(now, "AWS/Kinesis", stream, "GetRecords.IteratorAgeMilliseconds", Statistic.MAXIMUM);
+        Instant end = Instant.now().truncatedTo(ChronoUnit.MINUTES);
+        var duplicates = latest(end, "AWS/KinesisAnalytics", "VisitDuplicates", Statistic.AVERAGE, aggregation);
+        var late = latest(end, "AWS/KinesisAnalytics", "VisitLate", Statistic.AVERAGE, aggregation);
+        var invalid = latest(end, "AWS/KinesisAnalytics", "VisitInvalid", Statistic.AVERAGE, aggregation,
+                Dimension.builder().name("deserializer").value("deserializer").build());
+        var lag = latest(end, "AWS/Kinesis", "GetRecords.IteratorAgeMilliseconds", Statistic.MAXIMUM, stream);
         Instant sampled = Stream.of(duplicates, late, invalid, lag).filter(Objects::nonNull)
                 .map(Datapoint::timestamp).min(Instant::compareTo).orElse(null);
-        return new Sources.Counters(sum(duplicates), sum(late), sum(invalid),
-                lag == null ? null : Math.round(lag.maximum()), lag == null ? null : "ms", sampled);
+        return new Sources.Counters(estimate(duplicates), estimate(late), estimate(invalid),
+                lag == null ? null : Math.round(lag.maximum()), lag == null ? null : "ms", sampled, true);
     }
 
-    private Datapoint latest(Instant now, String namespace, Dimension dimension, String name, Statistic statistic) {
-        // CloudWatch can return points out of order. A restarted job can have smaller counters.
+    private Datapoint latest(Instant end, String namespace, String name, Statistic statistic, Dimension... dimensions) {
         return cloudWatch.getMetricStatistics(b -> b.namespace(namespace).metricName(name)
-                        .dimensions(dimension).startTime(now.minus(Duration.ofMinutes(5))).endTime(now)
-                        .period(60).statistics(statistic))
+                        .dimensions(dimensions).startTime(end.minus(Duration.ofMinutes(5))).endTime(end)
+                        .period(60).statistics(statistic, Statistic.SAMPLE_COUNT))
                 .datapoints().stream()
-                .filter(p -> p.timestamp() != null && (statistic == Statistic.SUM ? p.sum() : p.maximum()) != null)
+                .filter(p -> p.timestamp() != null)
+                .filter(p -> statistic == Statistic.MAXIMUM ? p.maximum() != null : usableCounter(p))
                 .max(Comparator.comparing(Datapoint::timestamp)).orElse(null);
     }
 
-    private static Long sum(Datapoint point) {
-        return point == null ? null : Math.round(point.sum());
+    private boolean usableCounter(Datapoint point) {
+        // During startup and shutdown some tasks can report more often than others.
+        Double samples = point.sampleCount();
+        return point.average() != null && samples != null && samples >= parallelism && samples % parallelism == 0;
+    }
+
+    private Long estimate(Datapoint point) {
+        // Each task repeatedly reports its running total. Sum would count each reading again.
+        return point == null ? null : Math.round(point.average() * parallelism);
     }
 }

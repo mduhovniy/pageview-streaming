@@ -83,6 +83,7 @@ public final class SnapshotBuilder {
         }
         root.putObject("counters")
                 .put("duplicates", counters.duplicates()).put("late", counters.late()).put("invalid", counters.invalid())
+                .put("estimated", counters.estimated())
                 .put("lag", counters.lag()).put("lag_unit", counters.lagUnit()).put("sampled_at", iso(counters.sampledAt()));
         return root;
     }
@@ -93,6 +94,9 @@ public final class SnapshotBuilder {
         long rawTotal = 0;
         long liveTotal = 0;
         long gap = 0;
+        long settledRaw = 0;
+        long settledLive = 0;
+        int settled = 0;
         int published = 0;
         int missing = 0;
         int conflicts = 0;
@@ -100,7 +104,8 @@ public final class SnapshotBuilder {
         long newest = minutes.stream().filter(m -> m.rawViews() > 0 || m.published())
                 .mapToLong(DuckChecks.Minute::start).max().orElse(-1);
         boolean quiet = newest < staleBefore;
-        boolean provisional = false;
+        boolean generatorStopped = jobs.stream().anyMatch(job -> job.job().equals("generator")
+                && ("READY".equals(job.state()) || "FINISHED".equals(job.state()) || "CANCELED".equals(job.state())));
         DuckChecks.Minute latest = null;
         DuckChecks.Minute firstRaw = null;
 
@@ -114,7 +119,11 @@ public final class SnapshotBuilder {
             var point = series.addObject().put("minute", OutputLayout.isoSeconds(minute.start())).put("raw", raw);
             if (!minute.published()) {
                 // A quiet stream has no later event to advance the watermark past its last window.
-                boolean waitingForTraffic = quiet && raw > 0 && minute.start() + options.grace().toMillis() >= newest;
+                boolean waitingForTraffic = (quiet || generatorStopped) && raw > 0
+                        && minute.start() + options.grace().toMillis() >= newest;
+                if (waitingForTraffic) {
+                    point.put("waiting_for_input", true);
+                }
                 if (waitingForTraffic || now < cutoff + options.publishAllowance().toMillis()) {
                     point.put("state", "open");
                 } else if (raw > 0) {
@@ -136,12 +145,17 @@ public final class SnapshotBuilder {
                 continue;
             }
             long live = minute.liveViews();
-            point.put("state", "published").put("live", live).put("gap", raw - live).put("provisional", settling);
+            point.put("state", "published").put("live", live).put("provisional", settling)
+                    .put("gap", settling ? null : raw - live);
             latest = minute;
             published++;
             liveTotal += live;
             gap += raw - live;
-            provisional |= settling;
+            if (!settling) {
+                settled++;
+                settledRaw += raw;
+                settledLive += live;
+            }
             for (var row : minute.rows()) {
                 if (row.liveViews() > 0) {
                     rankings.merge(row.postcode(), row.liveViews(), Long::sum);
@@ -149,17 +163,25 @@ public final class SnapshotBuilder {
             }
         }
 
+        // Keep the observed totals for API clients. Compare only the same settled minutes on both sides.
+        boolean provisional = settled < published;
         root.putObject("totals").put("raw", rawTotal).put("live", liveTotal).put("gap_published_minutes", gap)
                 .put("published_minutes", published).put("missing_minutes", missing).put("conflict_minutes", conflicts)
                 .put("provisional", provisional);
-        addLatest(root, latest, now);
+        if (settled == 0) {
+            root.putNull("settled");
+        } else {
+            root.putObject("settled").put("minutes", settled).put("raw", settledRaw).put("live", settledLive)
+                    .put("gap", settledRaw - settledLive);
+        }
+        addLatest(root, latest, now, provisional);
         addRankings(root, rankings, liveTotal);
         var reference = latest == null ? firstRaw : latest;
         boolean stalled = !quiet && reference != null && reference.start() < staleBefore;
         root.put("status", status(jobs, quiet, stalled, missing, conflicts));
     }
 
-    private static void addLatest(ObjectNode root, DuckChecks.Minute latest, long now) {
+    private static void addLatest(ObjectNode root, DuckChecks.Minute latest, long now, boolean provisional) {
         if (latest == null) {
             root.putNull("latest_minute");
             return;
@@ -167,7 +189,8 @@ public final class SnapshotBuilder {
         long live = latest.liveViews();
         long raw = latest.rawViews();
         root.putObject("latest_minute").put("minute", OutputLayout.isoSeconds(latest.start()))
-                .put("live", live).put("raw", raw).put("gap", raw - live)
+                .put("live", live).put("raw", raw).put("provisional", provisional)
+                .put("gap", provisional ? null : raw - live)
                 .put("visits_per_second", Math.round(live / 60.0 * 100) / 100.0)
                 .put("age_seconds", (now - latest.start() - OutputLayout.MINUTE_MS) / 1000);
     }

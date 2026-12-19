@@ -109,6 +109,7 @@ resource "aws_lambda_function" "monitor" {
       RAW_APPLICATION        = local.app_names.raw
       STREAM_NAME            = aws_kinesis_stream.pageviews.name
       AGG_APPLICATION        = local.app_names.aggregation
+      AGG_PARALLELISM        = tostring(local.reader_parallelism)
       GRACE_SECONDS          = tostring(var.grace_seconds)
       LATE_DELAY_MINUTES     = tostring(var.late_delay_minutes)
       RAW_CHECKPOINT_SECONDS = tostring(local.apps.raw.checkpoint_ms / 1000)

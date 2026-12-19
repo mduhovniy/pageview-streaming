@@ -83,7 +83,7 @@ public final class LocalSources {
                     scalar("sum(" + OP + "deserializer_invalid_records" + AGG + ")"),
                     kafkaLag != null ? kafkaLag : kinesisLag,
                     kafkaLag != null ? "records" : kinesisLag != null ? "ms" : null,
-                    Instant.now());
+                    Instant.now(), false);
         }
 
         Long scalar(String promql) throws Exception {

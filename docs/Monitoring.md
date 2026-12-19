@@ -50,12 +50,17 @@ The [snapshot](../pageview-monitoring/src/main/java/io/pageview/monitoring/snaps
 | --- | --- |
 | Raw | Archived rows after ten-minute per-ID deduplication. The newest minute can lag live until a 60-second checkpoint. |
 | Live | Final event-time count. A later arrival can increase raw without changing live. Future timestamps rejected by aggregation can also produce a gap. |
-| Gap | Sum of raw minus live for unambiguous published minutes only. Subtracting the headline totals can include other raw minutes. |
-| Provisional | Wait for the configured delay, a raw checkpoint and one extra minute after cutoff. With defaults, 10:04 closes around 10:05:05 and settles around 10:09:05. Longer delays are still possible. |
+| Settled minutes | The headline compares raw and live over the same published minutes. It shows a dash until at least one has settled. Rankings use all unambiguous published minutes, including those still settling. |
+| Gap | Raw minus live. While raw is settling the table shows `pending`. A negative gap after settlement remains visible and deserves investigation. |
+| Settling | Allow for the configured delay, a raw checkpoint and one extra minute after cutoff. With defaults, 10:04 closes around 10:05:05 and settles around 10:09:05. Longer delays are still possible. |
 | Conflict | More than one part claims a minute. Keep raw visible and exclude that minute from live totals, gap, latest result and rankings. |
 | Lag | Kafka backlog in records locally or Kinesis iterator age in milliseconds. Zero lag can coexist with a historical gap. |
 
-A populated minute is normally `open` until 30 seconds after its cutoff, then `missing` if there is no result. After three minutes without recent traffic beyond the cutoff, trailing windows can stay open because there are no later events to move the watermark. The dashboard then shows `idle` if the jobs are healthy. An earlier hole, conflict or stopped job can still make it `degraded`. With continuing traffic and no timely result it reports `stale`. Unavailable measurements remain unknown.
+The live rate divides the latest published count by 60, even if the generator started partway through that UTC minute. The newest raw count may initially be lower than live, catch up on the next checkpoint and then exceed live as delayed visits arrive.
+
+A populated minute normally stays `open` for 30 seconds after cutoff locally or 45 seconds on AWS. Without a result it then becomes `missing`. If the generator has stopped or traffic has been quiet for three minutes past cutoff, the last window can instead show **awaiting input**. With every partition idle, no later event advances the watermark. Checkpoints can still complete and consumer lag can be zero. An earlier hole, conflict or stopped job can still make the dashboard `degraded`. Healthy quiet jobs show `idle`. Continued traffic with no timely result gives `stale`.
+
+In `/snapshot`, use `settled` for the headline comparison. It is null when no published minute has settled. For compatibility, `totals.raw` includes unpublished visits and `totals.gap_published_minutes` includes provisional differences. The per-minute and latest `gap` fields stay null until comparable. Unavailable measurements remain unknown.
 
 ## Recount downloaded files
 
@@ -88,7 +93,7 @@ WHERE minute_utc IN (SELECT minute_utc FROM published)
 ORDER BY minute_utc, postcode;
 ```
 
-Filter on `postcode = 'ZZ99 9ZZ'` for the probe. Expect five raw visits and four live. For valid JSON, `decode(original)` shows the archived text. Recheck a negative gap after the next raw checkpoint before investigating a shortfall.
+Filter on `postcode = 'ZZ99 9ZZ'` for the probe. Expect five raw visits and four live. For valid JSON, `decode(original)` shows the archived text. Compare the same settled minutes as the dashboard.
 
 ## Local alerts and AWS equivalents
 
@@ -115,4 +120,8 @@ After [deployment](Deployment-AWS.md#deploy), open **API Gateway → APIs → pv
 
 Two functions share a [size-checked Lambda JAR](../scripts/check-lambda.py) with different roles. Only the monitor runs DuckDB. The serving function can read only the latest snapshot. [Seven CloudWatch alarms](../infra/aws/monitoring.tf) send SNS email for the three application uptimes, errors or missing monitor invocations, iterator age over 120 seconds and overdue minute closing over 120 seconds with incoming records.
 
-A deliberate [stop and restore](Deployment-AWS.md#stop-and-restore-one-job) can trigger a missing-uptime alarm. Stopping all jobs leaves the stream, scheduled monitor and API in place. [Destroy the workload](Deployment-AWS.md#after-destroy) when finished.
+The separate account dashboard `pv-eu1-overview` shows [Kinesis stream totals](https://docs.aws.amazon.com/streams/latest/dev/monitoring-with-cloudwatch.html) per second. Divide the sum of `IncomingRecords` by the period in seconds for accepted writes, including duplicates. `GetRecords.Records` counts reads by **both** jobs. A peak Flink task rate can be roughly a third of the write rate. Application-level Flink rates can include multiple operators, so multiplying the peak by three does not give reliable stream throughput.
+
+CloudWatch samples the cumulative visit gauges several times per minute. The monitor estimates each job total from the mean reading times the configured aggregation parallelism. It skips minutes whose sample count cannot be divided evenly across tasks. Restarts reset counters. `VisitInvalid` also needs the `deserializer=deserializer` dimension. These totals span processing time since startup, while the DuckDB comparison groups visits by event minute.
+
+A deliberate [stop and restore](Deployment-AWS.md#stop-and-restore-one-job) can trigger a missing-uptime alarm. CloudWatch can reuse [older data points](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/alarms-and-missing-data.html) before treating missing ones as breaching. Allow several minutes for the alarm. Stopping all jobs leaves the stream, scheduled monitor and API in place. [Destroy the workload](Deployment-AWS.md#after-destroy) when finished.

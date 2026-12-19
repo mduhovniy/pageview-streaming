@@ -10,7 +10,7 @@
     </parent>
 
     <artifactId>pageview-postcode-agg-stream</artifactId>
-    <description>Flink job: one-minute UTC pageview counts per postcode with a broker-time cutoff, one object per minute</description>
+    <description>Flink job: one-minute UTC event-time pageview counts per postcode, one NDJSON part per closed minute</description>
 
     <properties>
         <main.class>io.pageview.agg.PostcodeAggregationJob</main.class>
@@ -33,6 +33,12 @@
         <dependency>
             <groupId>org.apache.flink</groupId>
             <artifactId>flink-connector-base</artifactId>
+        </dependency>
+        <!-- Part of the Flink distribution and of Managed Flink. -->
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-connector-files</artifactId>
+            <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.apache.flink</groupId>

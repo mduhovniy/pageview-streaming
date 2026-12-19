@@ -9,8 +9,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * The connector's empty-response delay leaves a busy shard unpaced. The SDK loads this interceptor
- * once per Kinesis client using its execution.interceptors resource. The two synchronous polling
- * clients each get two GetRecords attempts per second, including retries. Writes are unaffected.
+ * once per Kinesis client using its execution.interceptors resource. Each polling client gets two
+ * GetRecords attempts per second, including retries, so the two readers stay inside the five reads per
+ * second each shard allows. If reads still throttle, switch both readers to enhanced fan-out instead.
+ * Writes are unaffected.
  */
 public final class KinesisReadPacing implements ExecutionInterceptor {
     private static final long INTERVAL = TimeUnit.MILLISECONDS.toNanos(500);

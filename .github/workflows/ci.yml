@@ -35,3 +35,5 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Build and run the unit tests
         run: docker compose run --rm --no-deps -T it
+      - name: Check the alert queries with promtool
+        run: docker compose run --rm --no-deps -T rules

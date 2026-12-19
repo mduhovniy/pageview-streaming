@@ -42,7 +42,11 @@ COPY --from=build --chown=flink:flink /out/pageview-generator-stream.jar /out/pa
      /out/pageview-postcode-agg-stream.jar /opt/flink/usrlib/
 COPY --chown=flink:flink docker/flink-admin.sh /opt/pageview/
 USER root
+# FileSink needs the recoverable S3 writer of the Hadoop S3 filesystem for s3a:// paths.
 RUN chmod 0755 /opt/pageview/flink-admin.sh \
+ && mkdir -p /opt/flink/plugins/s3-fs-hadoop \
+ && cp /opt/flink/opt/flink-s3-fs-hadoop-*.jar /opt/flink/plugins/s3-fs-hadoop/ \
+ && chown -R flink:flink /opt/flink/plugins/s3-fs-hadoop \
  && mkdir -p /flink-data/checkpoints /flink-data/savepoints /flink-data/jobs \
  && chown -R flink:flink /flink-data
 USER flink

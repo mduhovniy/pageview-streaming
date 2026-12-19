@@ -56,8 +56,9 @@ resource "aws_s3_object" "jar" {
 }
 
 resource "aws_kinesis_stream" "pageviews" {
-  name             = local.stream_name
-  shard_count      = 1
+  name = local.stream_name
+  # 3,000 records/s nominal write capacity, and one reader subtask per shard.
+  shard_count      = 3
   retention_period = 24
   encryption_type  = "KMS"
   kms_key_id       = "alias/aws/kinesis"

@@ -95,7 +95,8 @@ submit() {
     return 0
   fi
   mkdir -p "$DATA/jobs/$name"
-  local args=(run -d -m "$JM")
+  # The CLI applies its own default parallelism, not the cluster's, so set it here for every job.
+  local args=(run -d -m "$JM" -p "${PARALLELISM:-3}")
   local rp=""
   if [ "${RESUME:-true}" = "true" ]; then rp=$(resume_point "$name"); fi
   if [ -n "$rp" ]; then
@@ -131,7 +132,7 @@ savepoint_cmd() {
 case "${1:-status}" in
   submit-all)
     # Consumers first, so the generator's first records are read from the start of their stream.
-    wait_for_cluster 3
+    wait_for_cluster 9
     submit raw
     submit agg
     submit gen

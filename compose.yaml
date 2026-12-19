@@ -6,7 +6,6 @@ x-kafka-env: &kafka-env
   KAFKA_TOPIC: pageviews
 
 x-traffic-env: &traffic-env
-  PROBE_GRACE_SECONDS: ${GRACE_SECONDS:-5}
   TPS: ${TPS:-1}
   LATE_PERCENT: ${LATE_PERCENT:-0.1}
   LATE_DELAY_MINUTES: ${LATE_DELAY_MINUTES:-2}
@@ -14,7 +13,8 @@ x-traffic-env: &traffic-env
   SEED: ${SEED:-1}
 
 x-s3-env: &s3-env
-  OUTPUT_URI: s3://pageview-streaming-local/
+  # The Flink jobs write through the Hadoop S3 plugin (s3a). Monitoring reads the same bucket with the AWS SDK.
+  OUTPUT_URI: s3a://pageview-streaming-local/
   S3_ENDPOINT: http://localstack:4566
   S3_PATH_STYLE: "true"
   AWS_REGION: eu-west-1
@@ -22,16 +22,19 @@ x-s3-env: &s3-env
   AWS_ACCESS_KEY_ID: test
   AWS_SECRET_ACCESS_KEY: test
 
+# Three jobs at parallelism three share nine slots. The s3.* keys configure the flink-s3-fs-hadoop plugin
+# (s3a://) for LocalStack with its dummy credentials. No comments inside the block: Flink parses it line by line.
 x-flink-properties: &flink-properties
   FLINK_PROPERTIES: |
     jobmanager.rpc.address: jobmanager
     rest.address: jobmanager
     rest.bind-address: 0.0.0.0
     jobmanager.memory.process.size: 1024m
-    taskmanager.memory.process.size: 2048m
-    taskmanager.numberOfTaskSlots: 3
-    parallelism.default: 1
-    state.backend.type: hashmap
+    taskmanager.memory.process.size: 3072m
+    taskmanager.numberOfTaskSlots: 9
+    parallelism.default: 3
+    state.backend.type: rocksdb
+    execution.checkpointing.incremental: true
     execution.checkpointing.dir: file:///flink-data/checkpoints
     execution.checkpointing.savepoint-dir: file:///flink-data/savepoints
     execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
@@ -41,6 +44,11 @@ x-flink-properties: &flink-properties
     restart-strategy.exponential-delay.max-backoff: 30 s
     metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
     metrics.reporter.prom.port: 9249
+    s3.endpoint: http://localstack:4566
+    s3.path.style.access: true
+    fs.s3a.endpoint.region: eu-west-1
+    s3.access-key: test
+    s3.secret-key: test
 
 x-kafka-image: &kafka-image
   image: apache/kafka:4.4.0
@@ -59,9 +67,7 @@ x-flink-admin: &flink-admin
     <<: [*kafka-env, *s3-env, *traffic-env]
     GRACE_SECONDS: ${GRACE_SECONDS:-5}
     FUTURE_SKEW_SECONDS: "60"
-    DEDUP_HORIZON_SECONDS: "3600"
-    RAW_REFRESH_SECONDS: "15"
-    CHECKPOINT_INTERVAL_SECONDS: "10"
+    DEDUP_HORIZON_SECONDS: "600"
   volumes:
     - flink-data:/flink-data
 
@@ -229,7 +235,7 @@ services:
       - "127.0.0.1:8025:8025"
 
   # Shared dashboard snapshot (monitor/latest.json) and the read-only page on http://localhost:8082.
-  # Also recounts recently closed minutes with DuckDB for Prometheus.
+  # Also recounts new finished parts with DuckDB for Prometheus, cached in monitor/part-counts.json.
   watch:
     <<: *monitoring-image
     command: ["watch"]
@@ -254,11 +260,12 @@ services:
     profiles: [tools]
     <<: *monitoring-image
     command: ["verify"]
+    # Sends its own probe visits for postcode ZZ99 9ZZ to Kafka and checks both outputs.
     environment:
-      <<: *s3-env
-      VERIFY_TIMEOUT_SECONDS: ${VERIFY_TIMEOUT_SECONDS:-300}
-      PROMETHEUS_URL: http://prometheus:9090
-      SEED: ${SEED:-1}
+      <<: [*kafka-env, *s3-env]
+      GRACE_SECONDS: ${GRACE_SECONDS:-5}
+      # Empty: GRACE_SECONDS + 420.
+      VERIFY_TIMEOUT_SECONDS: ${VERIFY_TIMEOUT_SECONDS:-}
 
   admin:
     profiles: [tools]
@@ -282,6 +289,14 @@ services:
     volumes:
       - .:/src:ro
       - maven-cache:/root/.m2
+
+  # Check the Grafana alert queries and the Prometheus config with promtool, as CI does: docker compose run --rm rules
+  rules:
+    profiles: [tools]
+    image: prom/prometheus:v3.17.0
+    entrypoint: ["sh", "/monitoring/grafana/alerting/check-rules.sh"]
+    volumes:
+      - ./pageview-monitoring:/monitoring:ro
 
 volumes:
   maven-cache:

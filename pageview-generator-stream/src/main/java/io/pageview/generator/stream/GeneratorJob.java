@@ -3,61 +3,57 @@ package io.pageview.generator.stream;
 import io.pageview.common.Settings;
 import io.pageview.common.flink.JobSetup;
 import io.pageview.common.stream.StreamConfig;
-import io.pageview.common.traffic.TrafficConfig;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.api.connector.sink2.Sink;
 import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.connector.datagen.source.DataGeneratorSource;
 import org.apache.flink.connector.datagen.source.GeneratorFunction;
-import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Live traffic as a single-slot Flink job: a rate-limited {@code DataGeneratorSource} with an effectively unbounded
- * count, a stateful shaper for delays, duplicates and progress, and the selected sink. Traffic continues until the generator is stopped.
+ * Live traffic: a rate-limited {@code DataGeneratorSource} with an effectively unbounded count, a stamp, the delay
+ * step keyed by event ID and the selected sink, all at the cluster's parallelism. TPS is shared by all subtasks.
  *
  * <p>Settings: STREAM_BACKEND and its transport settings (see {@link StreamConfig}), TPS (1), LATE_PERCENT (0.1),
  * LATE_DELAY_MINUTES (2), DUPLICATE_PERCENT (0.1), SEED (1), CHECKPOINT_INTERVAL_SECONDS (10).
- * Set PROBE_GRACE_SECONDS to the aggregation grace period to check the first minute before live traffic.
  */
 public final class GeneratorJob {
 
     public static final String JOB_NAME = "pageview-generator-stream";
+    static final int CHECKPOINT_SECONDS = 10;
     private static final Logger LOG = LoggerFactory.getLogger(GeneratorJob.class);
 
     private GeneratorJob() {
     }
 
     public static void main(String[] args) throws Exception {
-        Settings settings = Settings.fromEnvironment(args);
+        Settings settings = Settings.fromEnvironment();
         StreamConfig stream = StreamConfig.from(settings);
         TrafficConfig traffic = TrafficConfig.from(settings);
         LOG.info("generator backend={} tps={} late_percent={} late_delay_minutes={} duplicate_percent={}",
                 settings.require("STREAM_BACKEND"), traffic.tps(), traffic.latePercent(), traffic.lateDelayMinutes(),
                 traffic.duplicatePercent());
-        StreamExecutionEnvironment env = JobSetup.environment(settings);
-        build(env, traffic, PageviewSink.build(stream), settings.getInt("probe.grace.seconds", -1));
+        StreamExecutionEnvironment env = JobSetup.environment(settings, CHECKPOINT_SECONDS);
+        build(env, traffic, PageviewSink.build(stream));
         env.execute(settings.get("job.name", JOB_NAME));
     }
 
-    private static void build(StreamExecutionEnvironment env, TrafficConfig traffic,
-                              Sink<OutgoingRecord> sink, int probeGrace) {
-        var checkpoints = env.getCheckpointConfig();
-        long lead = checkpoints.isCheckpointingEnabled() ? 2 * checkpoints.getCheckpointInterval() : 0L;
+    static void build(StreamExecutionEnvironment env, TrafficConfig traffic, Sink<Visit> sink) {
         DataGeneratorSource<Long> source = new DataGeneratorSource<>(
                 (GeneratorFunction<Long, Long>) index -> index,
                 Long.MAX_VALUE,
                 RateLimiterStrategy.perSecond(traffic.tps()),
                 Types.LONG);
-        DataStream<OutgoingRecord> records = env
-                .fromSource(source, WatermarkStrategy.noWatermarks(), "rate-limited-visits")
-                .uid("visit-sequence").name("Rate-limited visit sequence").setParallelism(1)
-                .keyBy(i -> 0)
-                .process(new VisitShaper(traffic, probeGrace, lead))
-                .uid("visit-shaper").name("Delays, duplicates and progress").setParallelism(1);
-        records.sinkTo(sink).uid("pageview-sink").name("Pageview sink").setParallelism(1);
+        env.fromSource(source, WatermarkStrategy.noWatermarks(), "rate-limited-visits")
+                .uid("visit-sequence").name("Rate-limited visit sequence")
+                .map(new SyntheticTraffic(traffic)).returns(TypeInformation.of(Visit.class))
+                .uid("visit-stamp").name("Stamp visits")
+                .keyBy(Visit::eventId)
+                .process(new DelayVisits(traffic.lateDelayMinutes())).uid("visit-delays").name("Delays and duplicates")
+                .sinkTo(sink).uid("pageview-sink").name("Pageview sink");
     }
 }

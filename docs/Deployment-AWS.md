@@ -1,61 +1,70 @@
 # AWS EU-1 deployment
 
-The repository owner starts [AWS EU-1 Deployment](../.github/workflows/aws.yml) from `main` in `eu-west-1`. Only `main` can deploy. GitHub always shows the **Use workflow from** branch selector for manual runs, but a run from any other branch is skipped. The workflow manages a single Terraform workload using a persistent S3 state key. Pull requests and merges run CI only.
-
-| Goal | Action | What remains |
-| --- | --- | --- |
-| Start or update | Run the workflow with **destroy** unchecked | Three running applications, stream, storage and monitoring |
-| Pause between sessions | Stop all three applications in the Flink console | Stream, stored data, snapshots, dashboard and alarms |
-| Resume unchanged code | Start the readers, then the generator in the console | The same deployment and S3 objects |
-| Finish | Run the workflow with **destroy** checked | Persistent state and [account access controls](Cloud-Security.md#account-prerequisites) |
-
-**Nothing shuts down automatically.** The workflow timeout only limits the GitHub runner. Stopping the generator pauses new traffic, but the two running readers still incur Flink charges.
+The [manual workflow](../.github/workflows/aws.yml) manages one demo in Ireland (`eu-west-1`). Pull requests and merges run CI only. **There is no shutdown timer.** The workflow timeout limits the runner, and AWS keeps running after the workflow ends.
 
 ## Deploy
 
-1. Wait for CI on the merged `main` commit. Confirm the [environment and account prerequisites](Cloud-Security.md#account-prerequisites), remaining credits and regional access to three Managed Flink applications. GitHub authenticates with OIDC. You can close the laptop once the run starts.
-2. In **Actions → AWS EU-1 Deployment → Run workflow**, keep `main` in **Use workflow from**, leave **destroy** unchecked and keep the [defaults](#inputs) for the first run. Choose **Run workflow**. If `main` changed before the fetch, dispatch a new run for its current revision.
-3. Follow the job log. Docker builds three job JARs and one shared Lambda package. A size and architecture check runs before AWS sign-in. Terraform opens the private S3 state, then applies [the entire stack](../infra/aws).
-4. On first creation, the single Kinesis shard and storage precede the applications. The raw and aggregation readers start before the generator. The generator also waits for the monitoring resources. The workflow checks the four S3 packages, resumes any stopped applications in reader-first order and checks all three are `RUNNING`.
-5. In the AWS console, select `eu-west-1` and open **API Gateway → APIs → pv-eu1-dashboard → Stages → `$default`**. Open the invoke URL for the dashboard and append `/snapshot` for the JSON response. On a fresh stream, allow for checkpoints, the minute boundary, grace and a monitor refresh. The startup check sends six deliveries. Both readers discard one duplicate. The archive includes one late visit, so expect `probe.raw = 5` and `probe.live = 4`. A restored generator skips a completed check.
-6. Confirm the latest minute advances and the three jobs checkpoint. For each job open **Managed Service for Apache Flink → Streaming applications → application → Apache Flink dashboard** in `eu-west-1`. The [public dashboard](Monitoring.md#shared-dashboard-in-aws) shows aggregate results. Each Flink UI requires AWS sign-in.
+1. Wait for CI on the merged `main` commit. Check the [account prerequisites](Cloud-Security.md#account-prerequisites), available credits and capacity for three Managed Flink applications. GitHub uses OIDC, so the laptop needs no AWS login.
+2. As the repository owner, select **Actions → AWS EU-1 Deployment → Run workflow**. Choose `main`, leave **destroy** unchecked and use the defaults for a first run. Other branches are skipped. If `main` moves before checkout, dispatch the latest revision.
+3. Docker builds three job JARs and one shared Lambda package. The workflow [checks the Lambda architecture and size](../scripts/check-lambda.py), opens the S3 backend and applies [the workload](../infra/aws). A new workload starts with empty data and state.
+4. Check for four current JARs and `RUNNING` on `pv-eu1-raw`, `pv-eu1-agg` and `pv-eu1-gen`. Both readers start before the generator. In **Managed Service for Apache Flink**, check each application’s Flink dashboard for completed checkpoints and restarts.
+5. In **API Gateway → APIs → pv-eu1-dashboard → Stages → `$default`**, open the invoke URL or append `/snapshot`. Allow a raw checkpoint, a minute boundary, grace and a monitor refresh. Check for advancing results and [compare raw and live counts](Monitoring.md#why-the-counts-differ).
 
 ## Inputs
 
 | Input | Default | Meaning |
 | --- | ---: | --- |
-| `destroy` | false | Delete the workload and all its data. Skip the build and ignore every traffic input. |
-| `tps` | 1 | Whole original visits per second, 1–1000. One shard accepts 1,000 records per second, so deliveries above that, such as duplicates at 1000 TPS, are throttled and retried |
-| `late_percent` | 0.1 | Percentage of original visits held back |
-| `late_delay_minutes` | 2 | Whole minutes to hold delayed visits, 1–30 |
-| `duplicate_percent` | 0.1 | Percentage sent twice with identical ID and bytes |
-| `grace_seconds` | 5 | Seconds after a UTC minute ends before aggregation closes it, 0–3600 |
+| `destroy` | false | Delete the workload and data. Skip the build and ignore traffic inputs. |
+| `tps` | 1 | Original visits/s across all generator subtasks, 1–3,000 |
+| `late_percent` | 0.1 | Share delayed with the original timestamp |
+| `late_delay_minutes` | 2 | Whole minutes of delay, 1–30 |
+| `duplicate_percent` | 0.1 | Share sent twice with the same ID and bytes |
+| `grace_seconds` | 5 | Event-time disorder allowance, 0–3,600 whole seconds |
 
-Percentages range from 0 to 100 with up to three decimal places. The expected queue of delayed deliveries, including duplicates, must stay at or below 20,000.
+Percentages allow 0–100 with up to three decimal places. The expected delayed queue, including copies, is limited to 20,000 deliveries. Set the duplicate percentage separately for the requested load.
+
+A provisioned shard supports up to [1,000 writes/s or 1 MB/s](https://docs.aws.amazon.com/streams/latest/dev/service-sizes-and-limits.html). Three shards at 3,000 original visits/s have no spare record capacity. Even with uniform UUIDs, short bursts can overload one shard. Check write throttling, incoming records, reader iterator age and failed checkpoints. A local Kafka load test cannot establish the sustainable AWS rate.
 
 ## Stop and restore one job
 
-For an alert drill, stop `pv-eu1-agg` and watch the raw archive advance. Choose a normal **Stop** so Flink can take a [snapshot](https://docs.aws.amazon.com/managed-flink/latest/java/how-snapshots.html). Wait for `READY`, then choose **Run** and restore the latest snapshot. Check new checkpoints, the next published minute and alarm recovery. Stopping and starting applications leaves the Terraform resource identities intact.
+To demonstrate independence, stop `pv-eu1-agg` normally, wait for `READY` and check that new raw parts still appear. Run the application from its latest [snapshot](https://docs.aws.amazon.com/managed-flink/latest/java/how-snapshots.html). Check the backlog falls, checkpoints resume and alarms clear.
 
-To pause the whole pipeline, stop `pv-eu1-gen` first, let both readers catch up and then stop `pv-eu1-raw` and `pv-eu1-agg`. The last open minute may wait for new progress records. Expect job alarms during a deliberate stop. To resume, restore both readers, wait for `RUNNING`, then restore the generator. Kinesis retains records for 24 hours. A reader that falls further behind can lose unread records.
+For a short pause, stop `pv-eu1-gen`, let both readers catch up, then stop both. Resume the readers before the generator. A quiet stream may leave its last window open. Kinesis retains records for 24 hours. The workload bucket aborts unfinished multipart uploads after seven days. For a long break, use **destroy**.
 
 ## Update or destroy
 
-**Update.** Run from `main` with **destroy** unchecked after merging a code change or to change traffic settings. Run only one deployment against this state at a time. GitHub concurrency applies within a single repository. The S3 lock protects Terraform operations across runners. The workflow starts all three applications again, even if you stopped them before the update.
+**Update** by dispatching the current `main` revision with **destroy** unchecked. Terraform uploads four JARs to `artifacts/<run>-<attempt>/`, switches consumers and removes the old keys. The workflow checks for exactly four nonempty current objects, without older versions or delete markers. Updates resume stopped applications and preserve output. Restore requires compatible Flink state.
 
-* Terraform uploads four objects under `artifacts/<run-id>-<attempt>/`. The applications and both Lambda functions reference the new keys. [Create before destroy](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#create_before_destroy) keeps the previous packages available until Terraform switches their consumers.
-* Terraform deletes the superseded objects from the unversioned workload bucket. The workflow [lists versions](https://docs.aws.amazon.com/cli/latest/reference/s3api/list-object-versions.html) and fails unless the only entries under `artifacts/` are the four expected, nonempty, unversioned JARs with no delete markers. Normal updates preserve `raw/`, `agg/` and `monitor/`.
-* A failed or cancelled apply can leave billable resources or both releases in place. Check the failed step and current application keys before retrying. If a stale key lies outside Terraform state, investigate it separately. The check never bulk-deletes an unknown prefix.
+**Finish the interview** by exporting any results you need, then run the same workflow from `main` with **destroy** checked. [The data bucket](../infra/modules/storage/main.tf) has `force_destroy = true`. This removes the archive, results, monitor files and JARs.
 
-**Destroy.** Export any results you need first. Run from `main` with **destroy** checked. Terraform deletes the applications, stream, workload bucket with its archive and binaries, HTTP API, functions, schedule, alarms, workload roles and log groups. The private state bucket retains its history. The account's access role, permissions boundary, SNS subscription and budget survive.
+Verify the run succeeded. In Ireland, check that the three Flink apps, Kinesis stream, workload bucket, HTTP API, two Lambda functions, schedule, seven alarms, workload log groups and six workload roles are gone. If a run failed or was cancelled, check for an active deployment and the state lock, then rerun **destroy**. Keep the state for retries. A separate export or manually created resource is outside this stack.
 
-Wait for a successful destroy and confirm the `pv-eu1-` workloads are gone in the selected region. If interrupted, confirm there is no active run, check the lock and dispatch **destroy** again. Keep the state intact for retries.
+## After destroy
+
+**Leave the account setup in place.** The workflow owns the workload under `eu-west-1/terraform.tfstate`. The owner manages account resources separately under `foundation/terraform.tfstate`. Deleting the state bucket loses both histories and can block the next deployment.
+
+| Outside workload destroy | What to keep and what it costs while idle |
+| --- | --- |
+| GitHub OIDC provider, `pageview-deploy-eu1` and its inline policy, `pageview-demo-run-boundary` | Keep for deployment. [IAM and STS](https://docs.aws.amazon.com/IAM/latest/UserGuide/introduction.html) have no standing fee. The same applies to AWS service-linked roles. Review trust if a repository changes hands. |
+| `pageview-demo-alarms` and confirmed email subscription | Keep both. [Standard SNS](https://aws.amazon.com/sns/pricing/) charges for usage such as API requests and deliveries. An idle topic and address have no monthly fee. |
+| Account budget and alert recipients | Keep them. [Budget tracking and notifications](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/) are free. Action-enabled budgets have separate pricing. |
+| `pv-eu1-overview` | The dashboard references 40 metric rows. [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) includes three custom dashboards with up to 50 metrics each per month. Check account-wide usage if you add dashboards or metrics. |
+| AWS-managed `alias/aws/kinesis` key | Leave it alone. [KMS](https://aws.amazon.com/kms/pricing/) has no storage charge for AWS-managed keys. Requests may cost money. |
+| GitHub environment, identifiers, branch protections and secrets | Keep for the next dispatch. These are GitHub settings and create no AWS runtime charges. |
+| Private versioned state bucket, both state keys and lock history | Keep it. [S3 charges for every version](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html) and requests. The cost is small but can be nonzero. |
+
+At [Ireland S3 Standard rates](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/eu-west-1/index.json), the first storage tier is $0.023/GB-month. One 124 KB state version costs about $0.000003/month. Even 100 MB of retained versions is about $0.0023/month. PUT and LIST cost $0.005 per 1,000 requests and GET costs $0.0004 per 1,000. Check **Show versions** in the state bucket to include older copies. A lock’s current object is transient. Never remove an active lock manually.
+
+The default [Flink application snapshots](https://docs.aws.amazon.com/managed-flink/latest/java/how-snapshots.html) go away with the application. Check separately for enhanced snapshots if you explicitly enabled that mode. Review Billing by service and region after usage has posted, especially after a failed destroy. Budget email can lag and does not stop resources.
 
 ## Spending
 
-At 1 TPS with a lightly used dashboard, plan for about **$0.80/hour running** or **$0.025/hour paused** with all three applications stopped. A full day running can cost about $19.20. These are planning estimates before credits and free allowances.
+Approximate Ireland list prices in USD, checked 19 December 2026, before credits and variable usage.
 
-* Three applications use six [billable KPUs](https://aws.amazon.com/managed-service-apache-flink/pricing/) including orchestration. At [EU-1 rates](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesisAnalytics/current/eu-west-1/index.json), that is $0.72/hour plus about $0.023/hour for 150 GB of running storage using a 720-hour month.
-* The [provisioned Kinesis shard](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesis/current/eu-west-1/index.json) costs about $0.017/hour even when idle. Monitoring, backups, retained [S3 data and requests](https://aws.amazon.com/s3/pricing/), public traffic and deployment time add variable charges.
+| State | Main charges |
+| --- | --- |
+| Running | Three apps × (three worker KPUs + one orchestration KPU) × $0.12 = $1.44/hour. [Flink running storage](https://aws.amazon.com/managed-service-apache-flink/pricing/) adds about $0.069/hour at [Ireland rates](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesisAnalytics/current/eu-west-1/index.json), using a 720-hour month. Three shards add $0.051/hour. Together about **$1.56/hour** before traffic and monitoring. |
+| All apps stopped | The [three provisioned shards](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonKinesis/current/eu-west-1/index.json) alone cost **$36.72 per 30 days**. The monitor still runs every minute. Backups, S3, the public API, logs and alarms can also cost money. |
+| Destroyed | Workload charges stop once deletion completes. The separate resources above remain. |
 
-Check remaining credits in Billing and configure an AWS budget for actual monthly spend before credits. [Email alerts can lag behind usage](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html). They cannot cap charges or stop the stack.
+At 3,000 one-unit writes/s, [Kinesis PUT payloads](https://aws.amazon.com/kinesis/data-streams/pricing/) alone add about $0.18/hour before retries or duplicates. Storage grows with the archive. Recheck current prices and your budget before a longer run.

@@ -52,7 +52,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "data" {
   }
 }
 
-# Versioning stays off: the raw hour object is replaced every 15 s and old versions would accumulate.
+# Versioning stays off: parts are written once, and monitor state is replaced every minute.
 # If versioning is ever enabled, this rule expires the noncurrent copies quickly.
 resource "aws_s3_bucket_lifecycle_configuration" "data" {
   count  = var.manage_lifecycle ? 1 : 0
@@ -65,8 +65,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
     noncurrent_version_expiration {
       noncurrent_days = 1
     }
+    # Flink keeps a part's multipart upload open until the checkpoint that commits it, and restores need it
+    # afterwards too. Seven days covers a long stop or planned downtime before resuming from a checkpoint.
     abort_incomplete_multipart_upload {
-      days_after_initiation = 1
+      days_after_initiation = 7
     }
   }
 }

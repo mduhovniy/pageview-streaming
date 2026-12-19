@@ -74,20 +74,16 @@ public final class LocalSources {
 
         @Override
         public Sources.Counters counters() throws Exception {
+            // The slowest of the three partitions, across both readers.
             Long kafkaLag = scalar("max(" + OP + "KafkaSourceReader_KafkaConsumer_records_lag_max)");
             Long kinesisLag = kafkaLag == null ? scalar("max(" + OP + "millisBehindLatest)") : null;
             return new Sources.Counters(
                     scalar("sum(" + OP + "duplicates" + AGG + ")"),
-                    scalar("clamp_min(sum(" + OP + "late_visits" + AGG + ") - sum(" + OP + "late_after_close_before_cutoff" + AGG + "), 0)"),
-                    scalar("sum(" + OP + "invalid_records" + AGG + ")"),
+                    scalar("sum(" + OP + "late_visits" + AGG + ")"),
+                    scalar("sum(" + OP + "deserializer_invalid_records" + AGG + ")"),
                     kafkaLag != null ? kafkaLag : kinesisLag,
                     kafkaLag != null ? "records" : kinesisLag != null ? "ms" : null,
-                    Instant.now(), probeMinuteSeconds());
-        }
-
-        /** The generator reports zero until it has selected the startup minute. */
-        public Long probeMinuteSeconds() throws Exception {
-            return scalar("max(" + OP + "KinesisAnalytics_ProbeMinute" + selector("generator") + " > 0)");
+                    Instant.now());
         }
 
         Long scalar(String promql) throws Exception {

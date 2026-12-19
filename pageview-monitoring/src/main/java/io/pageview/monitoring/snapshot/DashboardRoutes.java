@@ -84,10 +84,6 @@ public final class DashboardRoutes {
         return new Response(status, "text/plain; charset=utf-8", (message + "\n").getBytes(StandardCharsets.UTF_8), h);
     }
 
-    static byte[] page() {
-        return PAGE.clone();
-    }
-
     private static byte[] loadPage() {
         try (InputStream in = DashboardRoutes.class.getResourceAsStream("/io/pageview/monitoring/dashboard/index.html")) {
             if (in == null) {

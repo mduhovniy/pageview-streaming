@@ -1,41 +1,63 @@
 package io.pageview.generator.stream;
 
-import io.pageview.common.PageviewContract;
+import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.streaming.util.ProcessFunctionTestHarnesses;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** The producer side of the transport contract. */
+/** The producer side of the transport contract and the delay step, with pre-timestamped fixtures. */
 class GeneratorJobTest {
 
-    @Test
-    void kafkaRecordsFollowTheHeaderContract() {
-        var serializer = new PageviewSink.KafkaSerializer("pageviews");
-        OutgoingRecord visit = OutgoingRecord.visit("6f1c1c4e-1f9b-4d55-9b5c-2b1d7f0e6a11", 42, 1L,
-                "{}".getBytes(StandardCharsets.UTF_8));
-        ProducerRecord<byte[], byte[]> v = serializer.serialize(visit, null, null);
-        assertThat(v.topic()).isEqualTo("pageviews");
-        assertThat(v.timestamp()).isNull();
-        assertThat(new String(v.key(), StandardCharsets.UTF_8)).isEqualTo("42");
-        assertThat(new String(v.headers().lastHeader(PageviewContract.HEADER_EVENT_ID).value(), StandardCharsets.UTF_8))
-                .isEqualTo(visit.eventId);
-        assertThat(v.value()).isEqualTo(visit.value);
-
-        ProducerRecord<byte[], byte[]> p = serializer.serialize(OutgoingRecord.progressRecord(), null, null);
-        assertThat(p.key()).isNull();
-        assertThat(p.value()).isEmpty();
-        assertThat(new String(p.headers().lastHeader(PageviewContract.HEADER_RECORD_TYPE).value(), StandardCharsets.UTF_8))
-                .isEqualTo("progress");
-        assertThat(p.headers().lastHeader(PageviewContract.HEADER_EVENT_ID)).isNull();
+    private static Visit visit(boolean late, boolean duplicate) {
+        String json = "{\"user_id\":42,\"postcode\":\"SW19\",\"webpage\":\"w\",\"timestamp\":1765533882}";
+        return new Visit(UUID.randomUUID().toString(), json.getBytes(StandardCharsets.UTF_8), late, duplicate);
     }
 
     @Test
-    void kinesisPartitionKeysCarryTheIdentity() {
-        OutgoingRecord visit = OutgoingRecord.visit("6f1c1c4e-1f9b-4d55-9b5c-2b1d7f0e6a11", 42, 1L, new byte[0]);
-        assertThat(visit.kinesisPartitionKey()).isEqualTo("v1:visit:6f1c1c4e-1f9b-4d55-9b5c-2b1d7f0e6a11");
-        assertThat(OutgoingRecord.progressRecord().kinesisPartitionKey()).isEqualTo("v1:progress");
+    void kafkaKeyIsTheEventIdAndTheValueIsUnchanged() {
+        Visit v = visit(false, false);
+        ProducerRecord<byte[], byte[]> r = new PageviewSink.KafkaSerializer("pageviews").serialize(v, null, null);
+        assertThat(r.topic()).isEqualTo("pageviews");
+        assertThat(r.partition()).isNull();
+        assertThat(r.timestamp()).isNull();
+        assertThat(new String(r.key(), StandardCharsets.UTF_8)).isEqualTo(v.eventId());
+        assertThat(r.value()).isEqualTo(v.value());
+        assertThat(r.headers().toArray()).isEmpty();
+    }
+
+    @Test
+    void lateVisitsWaitForTheirTimerAndDuplicatesFollowTheirOriginal() throws Exception {
+        try (var h = ProcessFunctionTestHarnesses.forKeyedProcessFunction(new DelayVisits(2), Visit::eventId, Types.STRING)) {
+            h.setProcessingTime(0);
+            Visit onTime = visit(false, true);
+            Visit late = visit(true, true);
+            h.processElement(onTime, 0);
+            h.processElement(late, 0);
+            assertThat(h.extractOutputValues()).extracting(Visit::eventId).containsExactly(onTime.eventId(), onTime.eventId());
+
+            h.setProcessingTime(119_999);
+            assertThat(h.extractOutputValues()).hasSize(2);
+            h.setProcessingTime(120_000);
+            assertThat(h.extractOutputValues()).extracting(Visit::eventId)
+                    .containsExactly(onTime.eventId(), onTime.eventId(), late.eventId(), late.eventId());
+            // The same bytes travel with the retry.
+            assertThat(h.extractOutputValues().get(3).value()).isEqualTo(late.value());
+            assertThat(h.numKeyedStateEntries()).isZero();
+        }
+    }
+
+    @Test
+    void trafficAllowsThreeThousandVisitsPerSecond() {
+        assertThat(TrafficConfig.from(io.pageview.common.Settings.of(Map.of("TPS", "3000"))).tps()).isEqualTo(3000);
+        assertThat(TrafficConfig.from(io.pageview.common.Settings.of(Map.of())).tps()).isEqualTo(1);
+        assertThatThrownBy(() -> new TrafficConfig(3001, 0, 2, 0, 1)).hasMessageContaining("1 to 3000");
+        assertThatThrownBy(() -> new TrafficConfig(3000, 10, 30, 0, 1)).hasMessageContaining("delayed visits");
     }
 }

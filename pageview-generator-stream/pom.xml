@@ -10,7 +10,7 @@
     </parent>
 
     <artifactId>pageview-generator-stream</artifactId>
-    <description>Flink job: rate-limited synthetic pageviews with delays, duplicates and progress, to Kafka or Kinesis</description>
+    <description>Flink job: rate-limited synthetic pageviews keyed by event ID, with delays and duplicates, to Kafka or Kinesis</description>
 
     <properties>
         <main.class>io.pageview.generator.stream.GeneratorJob</main.class>

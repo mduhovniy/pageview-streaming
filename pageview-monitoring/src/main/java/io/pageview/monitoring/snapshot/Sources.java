@@ -17,12 +17,7 @@ public final class Sources {
     }
 
     /** Business counters and consumer lag. Null fields were not available from the metric source. */
-    public record Counters(Long duplicates, Long late, Long invalid, Long lag, String lagUnit, Instant sampledAt,
-                           Long probeMinuteSeconds) {
-        public Counters(Long duplicates, Long late, Long invalid, Long lag, String lagUnit, Instant sampledAt) {
-            this(duplicates, late, invalid, lag, lagUnit, sampledAt, null);
-        }
-
+    public record Counters(Long duplicates, Long late, Long invalid, Long lag, String lagUnit, Instant sampledAt) {
         public static Counters unknown() {
             return new Counters(null, null, null, null, null, null);
         }

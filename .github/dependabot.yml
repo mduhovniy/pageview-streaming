@@ -9,6 +9,10 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Managed Flink lists only 6.0.1-2.0 for the FLINK-2_3 runtime. Newer releases change the
+      # checkpointed split format, so a rollback cannot restore their snapshots. Bump it by hand
+      # once AWS lists a newer version for the runtime.
+      - dependency-name: "org.apache.flink:flink-connector-aws-kinesis-streams"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule: { interval: weekly }

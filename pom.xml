@@ -26,7 +26,7 @@
         <flink.version>2.3.1</flink.version>
         <flink.kafka.connector.version>5.1.0-2.3</flink.kafka.connector.version>
         <!-- The AWS-listed Kinesis source and sink for the Managed Flink 2.x runtime. -->
-        <flink.kinesis.connector.version>6.1.0-2.2</flink.kinesis.connector.version>
+        <flink.kinesis.connector.version>6.0.1-2.0</flink.kinesis.connector.version>
         <kafka.version>4.4.0</kafka.version>
         <aws.sdk.version>2.61.2</aws.sdk.version>
         <jackson.version>2.23.1</jackson.version>

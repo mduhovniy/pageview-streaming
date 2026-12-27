@@ -196,7 +196,7 @@ services:
       - "127.0.0.1:9090:9090"
 
   grafana:
-    image: grafana/grafana:13.4.0
+    image: grafana/grafana:13.4.1
     entrypoint: ["/bin/sh", "/opt/alerts/start.sh"]
     environment:
       ALERT_PROFILE: ${ALERT_PROFILE:-default}
